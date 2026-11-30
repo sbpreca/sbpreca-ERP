@@ -9269,6 +9269,37 @@ function _doPrintClosingByCompany(cm, selected){
     }).join('')
       :`<tr><td colspan="8" style="color:#999;padding:14px">해당 월 납품 내역이 없어요</td></tr>`;
 
+    // 품목별 합계: 같은 품목·규격끼리 수량·금액을 모은다 (월 합계와 별도)
+    const byItem=new Map();
+    lines.forEach(l=>{
+      const key=(l.item||'')+'\u241f'+(l.spec||'');
+      const g=byItem.get(key)||{item:l.item||'', spec:l.spec||'', qty:0, amt:0, prices:new Set()};
+      g.qty+=(+l.qty||0); g.amt+=(+l.amt||0); if(+l.price) g.prices.add(+l.price);
+      byItem.set(key, g);
+    });
+    const itemGroups=[...byItem.values()].sort((a,b)=>b.amt-a.amt||String(a.item).localeCompare(String(b.item),'ko'));
+    const itemSummary=itemGroups.length?`
+      <div class="report-section-title" style="margin-top:22px">품목별 합계</div>
+      <table class="report-tbl">
+        <thead><tr>
+          <th>품목</th><th style="width:100px">규격</th>
+          <th style="width:60px">수량</th><th style="width:70px">단가</th>
+          <th style="width:88px">공급가액</th><th style="width:72px">부가세</th><th style="width:90px">합계금액</th>
+        </tr></thead>
+        <tbody>
+          ${itemGroups.map(g=>{
+            const gv=Math.round(g.amt*rate);
+            const price=g.prices.size===1?fmt([...g.prices][0]):(g.prices.size?'여러 단가':'');
+            return `<tr><td class="l">${escHtml(g.item)}</td><td class="l">${escHtml(g.spec)}</td><td>${fmt(g.qty)}</td><td>${price}</td><td>${fmt(g.amt)}</td><td>${fmt(gv)}</td><td>${fmt(g.amt+gv)}</td></tr>`;
+          }).join('')}
+          <tr class="grand">
+            <td class="l" colspan="2" style="font-weight:700">합계</td>
+            <td>${fmt(itemGroups.reduce((s,g)=>s+g.qty,0))}</td><td></td>
+            <td>${fmt(supply)}</td><td>${fmt(vat)}</td><td>${fmt(supply+vat)}</td>
+          </tr>
+        </tbody>
+      </table>`:'';
+
     return `<div class="report-page" style="width:794px;page-break-after:always">
       <div class="report-title">${MY.name}</div>
       <div class="report-sub">마감 기간: ${cm||'전체'}</div>
@@ -9289,6 +9320,7 @@ function _doPrintClosingByCompany(cm, selected){
           <tr class="grp-sub"><td class="l" colspan="7">${amtLabel}</td><td>${fmt(net)}</td></tr>`:''}
         </tbody>
       </table>
+      ${itemSummary}
       <div style="margin-top:30px;font-size:12px;color:#555">
         <p>위와 같이 마감 내역을 확인합니다.</p>
       </div>
