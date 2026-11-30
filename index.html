@@ -1271,6 +1271,10 @@ const SPECS={'CTO-C3':'20KG/CAN','CTO-B2':'20KG/CAN','SR-40M':'20KG/CAN','다운
 const fmt=n=>Math.round(n||0).toLocaleString('ko-KR');
 const fmtW=n=>fmt(n)+'원';
 const ym=d=>d?d.slice(0,7):'';
+/** 수출(영세율) 매출처: 이름에 '중국지사'가 들어간 매출처는 부가세 0 */
+function isZeroRatedSeller(name){ return /중국지사/.test(String(name||'')); }
+function sellVatRate(name){ return isZeroRatedSeller(name)?0:0.1; }
+function sellVatOf(name, amt){ return Math.round((+amt||0)*sellVatRate(name)); }
 // 매입·매출 인식: 납품완료된 품목만. 매입월=출하월, 매출월=정산월(있으면) 아니면 출하월.
 function isDeliveredItem(i){ return !!(i && i.status==='납품완료'); }
 /** 매출 납품일: 당사를 거쳐 매출처로 나간 날(sell_ship). 직배송이면 비어 있어 납품일(ship)을 쓴다 */
@@ -5397,7 +5401,8 @@ function tsPageHtml({company, seller, contact, addr, its, dy, dm, dd, tsNo, tsOr
   const si=sellerInfo(seller||company);
   const di=resolveDeliverInfo(seller||company, (its&&its[0])||{});
   const siteName=di.label||sellerSite(seller||'')||'';
-  const totS=its.reduce((s,i)=>s+(i.samt||0),0),totV=Math.round(totS*0.1);
+  const vatRate=sellVatRate(company||sellerCompany(seller||''));
+  const totS=its.reduce((s,i)=>s+(i.samt||0),0),totV=Math.round(totS*vatRate);
   // 명세표 일자 칸: 지정한 거래일자 우선 (출하일 ship은 발주에 그대로 둠)
   const dataRows=its.map(r=>{
     const d=tradeDate||sellShipOf(r);
@@ -5408,7 +5413,7 @@ function tsPageHtml({company, seller, contact, addr, its, dy, dm, dd, tsNo, tsOr
     <td class="r">${fmt(r.sqty)}</td>
     <td class="r">${fmt(r.sprice)}</td>
     <td class="r">${fmt(r.samt)}</td>
-    <td class="r">${fmt(Math.round((r.samt||0)*0.1))}</td>
+    <td class="r">${fmt(Math.round((r.samt||0)*vatRate))}</td>
     ${docMemoHtml('')}
   </tr>`;
   }).join('');
@@ -6253,7 +6258,7 @@ function priorReceipts(company, tradeMo, dueDate, used){
       return;
     }
     if(split) used.add(split.id);
-    const cash=split ? splitCashAmt(split) : (supply+Math.round(supply*0.1));
+    const cash=split ? splitCashAmt(split) : (supply+sellVatOf(company, supply));
     deduct+=cash;
     if(split) applied.push(split.id);
     if(split && split.note) notes.push(split.note);
@@ -6396,7 +6401,7 @@ function openAdvanceBalances(){
     const recvLines=[];
     sales.filter(p=>sameParty(p.name, name) && isOpenBalancePart(p, today, todayMo)).forEach(p=>{
       if(isCashConfirmed('sell', p.name, p.tradeMo, p.dueDate||'')) return;
-      const gross=Math.round(p.amt*1.1);
+      const gross=p.amt+sellVatOf(p.name, p.amt);
       const net=gross-(p.deduct||0);
       if(!net) return;
       recvLines.push({tradeMo:p.tradeMo, due:p.dueDate||'', gross, advance:p.deduct||0, net, note:(p.deductNotes||[]).join(', ')});
@@ -6575,7 +6580,7 @@ async function renderClosing(){
     });
     v.advance=deduct;
     v.advanceNotes=notes;
-    v.payNet=Math.round(v.amt*1.1)-deduct;
+    v.payNet=v.amt+sellVatOf(name, v.amt)-deduct;
   });
 
   const totBuy=Object.values(bm).reduce((s,v)=>s+v.amt,0);
@@ -6618,7 +6623,7 @@ async function renderClosing(){
   }
 
   function sellRowHtml(name, v, idx){
-    const vat=Math.round(v.amt*0.1);
+    const vat=sellVatOf(name, v.amt);
     const detailId='sell-detail-'+idx;
     // 항상 클릭해야 펼쳐짐 (품목 1개여도)
     const hasMultiple=Object.keys(v.items).length>=1;
@@ -6644,8 +6649,9 @@ async function renderClosing(){
     if(!f2.length) return '';
     const rows=f2.sort((a,b)=>b[1].amt-a[1].amt).map(([name,v],i)=>sellRowHtml(name,v,label+i)).join('');
     const sub=f2.reduce((s,[,v])=>s+v.amt,0);
-    const subPay=f2.reduce((s,[,v])=>s+(v.payNet!=null?v.payNet:Math.round(v.amt*1.1)),0);
-    return '<tr style="background:#f8f8f8"><td colspan="7" style="padding:6px 12px;font-size:11px;font-weight:700;color:#555">'+label+'</td></tr>'+rows+'<tr style="background:#f0f0f0"><td style="padding:8px 12px;font-weight:600">'+label+' 소계</td><td class="r">'+fmtW(sub)+'</td><td class="r">'+fmtW(Math.round(sub*0.1))+'</td><td class="r profit-val">'+fmtW(subPay)+'</td><td colspan="3"></td></tr>';
+    const subTaxable=f2.reduce((s,[name,v])=>s+(isZeroRatedSeller(name)?0:v.amt),0);
+    const subPay=f2.reduce((s,[name,v])=>s+(v.payNet!=null?v.payNet:v.amt+sellVatOf(name,v.amt)),0);
+    return '<tr style="background:#f8f8f8"><td colspan="7" style="padding:6px 12px;font-size:11px;font-weight:700;color:#555">'+label+'</td></tr>'+rows+'<tr style="background:#f0f0f0"><td style="padding:8px 12px;font-weight:600">'+label+' 소계</td><td class="r">'+fmtW(sub)+'</td><td class="r">'+fmtW(Math.round(subTaxable*0.1))+'</td><td class="r profit-val">'+fmtW(subPay)+'</td><td colspan="3"></td></tr>';
   };
 
   // 매출처 회사명 기준으로 category 조회
@@ -6695,12 +6701,14 @@ async function renderClosing(){
   // is_vat_included 여부에 따라 공급가액 계산
   // vat_adjustments 기반으로 부가세 조정
   const vatAdjSell = vatAdjustments
-    .filter(a=>a.year_month===cm && a.type==='sell')
+    .filter(a=>a.year_month===cm && a.type==='sell' && !isZeroRatedSeller(a.company))
     .reduce((sum,a)=>sum+(+a.amount||0), 0);
+  // 영세율(수출) 매출처 공급가액은 매출세액 계산에서 뺀다
+  const shownSellTaxable=shownSellEntries.reduce((s,[name,v])=>s+(isZeroRatedSeller(name)?0:v.amt),0);
   const vatAdjBuy = vatAdjustments
     .filter(a=>a.year_month===cm && a.type==='buy')
     .reduce((sum,a)=>sum+(+a.amount||0), 0);
-  const appSellVat = Math.round((shownSellTotal + vatAdjSell) * 0.1);
+  const appSellVat = Math.round((shownSellTaxable + vatAdjSell) * 0.1);
   const overheadVat = tab==='all' ? outsidePurchaseInvoices(cm).filter(r=>r.included).reduce((s,r)=>s+r.vat,0) : 0;
   const appBuyVat = Math.round((shownBuyTotal + vatAdjBuy) * 0.1) + overheadVat;
   const sellDiff = htSellVat - appSellVat;
@@ -6745,20 +6753,21 @@ async function renderClosing(){
   }
   function adjBlock(type){
     const rows=vatAdjustments.filter(a=>a.year_month===cm && a.type===type && a.amount && adjInTab(a));
-    if(!rows.length) return {html:'', sum:0};
+    if(!rows.length) return {html:'', sum:0, taxableSum:0};
     const sum=rows.reduce((s,a)=>s+(+a.amount||0),0);
+    const taxableSum=rows.reduce((s,a)=>s+(type==='sell'&&isZeroRatedSeller(a.company)?0:(+a.amount||0)),0);
     const html='<tr style="background:#fffbeb"><td colspan="7" style="padding:8px 12px;font-size:11px;font-weight:700;color:#92400e">세금계산서 발급월이 납품월과 다른 금액 · 부가세는 이 달에 반영 <span style="font-weight:400;color:#b45309">(발주에 이미 반영했으면 ×로 삭제)</span></td></tr>'
       +rows.map(a=>{
-        const vat=Math.round((+a.amount||0)*0.1);
+        const vat=type==='sell'?sellVatOf(a.company,a.amount):Math.round((+a.amount||0)*0.1);
         const id=a.id?String(a.id):'';
         return '<tr style="background:#fffbeb"><td style="font-weight:600">'+escHtml(a.company)+' <span style="font-size:11px;color:#92400e">'+escHtml(a.note||'')+'</span></td><td class="r">'+fmtW(a.amount)+'</td><td class="r">'+fmtW(vat)+'</td><td class="r">'+fmtW((+a.amount||0)+vat)+'</td><td colspan="2" style="font-size:11px;color:#92400e">부가세 '+fmtW(vat)+'</td><td style="text-align:center">'+(id?`<button class="del-btn" title="이 조정 삭제" onclick="delVatAdjustment('${id}')">×</button>`:'')+'</td></tr>';
       }).join('');
-    return {html, sum};
+    return {html, sum, taxableSum};
   }
   const buyAdj=adjBlock('buy');
   const sellAdj=adjBlock('sell');
   const buyVatFoot=Math.round((shownBuyTotal+buyAdj.sum)*0.1);
-  const sellVatFoot=Math.round((shownSellTotal+sellAdj.sum)*0.1);
+  const sellVatFoot=Math.round((shownSellTaxable+sellAdj.taxableSum)*0.1);
 
   document.getElementById('cl-buy-body').innerHTML=buyHtml+
     '<tr class="tot"><td>'+(tab==='all'?'전체':tab)+' 합계</td><td class="r">'+fmtW(shownBuyTotal)+'</td><td class="r">'+fmtW(buyVatFoot)+'</td><td class="r profit-val">'+fmtW(shownBuyNet)+'</td><td colspan="3"></td></tr>'
@@ -6933,7 +6942,7 @@ function renderCashflow(){
     .flatMap(([name, v]) => (v.parts||[v]).filter(p=>p.amt>0).map(p=>[name, p]))
     .sort((a,b) => String(a[1].dueDate||'').localeCompare(String(b[1].dueDate||'')) || String(a[1].tradeMo||'').localeCompare(String(b[1].tradeMo||'')) || b[1].amt - a[1].amt)
     .map(([name, v]) => {
-      const vat = Math.round(v.amt * 0.1);
+      const vat = sellVatOf(name, v.amt);
       const total = v.amt + vat;
       const deduct = v.deduct || 0;
       const net = total - deduct;
@@ -8437,7 +8446,7 @@ function exportClosingExcel(){
   rows.push([]);
   rows.push([`매출처별 청구 마감 (${cm||'전체'})`]);
   Object.entries(sm).sort((a,b)=>b[1].amt-a[1].amt).forEach(([name,v])=>{
-    const vat=Math.round(v.amt*0.1);
+    const vat=sellVatOf(name, v.amt);
     const pay=v.payNet!=null?v.payNet:(v.amt+vat);
     rows.push(['매출',name,v.amt,vat,pay,
       closingState[stKey('sell',name,'date')]||computeDueDate(name,cm),
@@ -9087,8 +9096,9 @@ function printClosingReport(){
   function block(entries,label,type){
     const list=Object.entries(entries).sort((a,b)=>b[1].amt-a[1].amt);
     if(!list.length) return '';
+    const vatOf=(name,amt)=>type==='sell'?sellVatOf(name,amt):Math.round((+amt||0)*0.1);
     const rows=list.map(([name,v])=>{
-      const vat=Math.round(v.amt*0.1);
+      const vat=vatOf(name, v.amt);
       const pay=v.payNet!=null?v.payNet:(v.amt+vat);
       const due=closingState[stKey(type,name,'date')]||computeDueDate(name,cm);
       const tax=closingState[stKey(type,name,'tax')]||'미발급';
@@ -9096,8 +9106,8 @@ function printClosingReport(){
       return `<tr><td class="l">${name}</td><td>${fmt(v.amt)}</td><td>${fmt(vat)}</td><td>${fmt(pay)}</td><td>${due||'-'}</td><td>${tax}</td><td>${done}</td></tr>`;
     }).join('');
     const sub=list.reduce((s,[,v])=>s+v.amt,0);
-    const subVat=Math.round(sub*0.1);
-    const subPay=list.reduce((s,[,v])=>s+(v.payNet!=null?v.payNet:Math.round(v.amt*1.1)),0);
+    const subVat=list.reduce((s,[name,v])=>s+vatOf(name, v.amt),0);
+    const subPay=list.reduce((s,[name,v])=>s+(v.payNet!=null?v.payNet:v.amt+vatOf(name, v.amt)),0);
     return `<tr class="grp-head"><td colspan="7">${label}</td></tr>${rows}
       <tr class="grand"><td class="l">${label} 소계</td><td>${fmt(sub)}</td><td>${fmt(subVat)}</td><td>${fmt(subPay)}</td><td colspan="3"></td></tr>`;
   }
@@ -9240,7 +9250,8 @@ function _doPrintClosingByCompany(cm, selected){
   function companyPage(name, type){
     const lines=deliveryLines(name, type);
     const supply=lines.reduce((s,l)=>s+l.amt,0);
-    const vat=Math.round(supply*0.1);
+    const rate=type==='sell'?sellVatRate(name):0.1;
+    const vat=Math.round(supply*rate);
     const adv=closingAdvanceDeduct(name, type, cm);
     const net=supply+vat-adv;
     const label=type==='buy'?'매입처':'매출처';
@@ -9248,7 +9259,7 @@ function _doPrintClosingByCompany(cm, selected){
     const advLabel=type==='buy'?'선급금 차감':'선수금 차감';
 
     const rows=lines.length?lines.map(l=>{
-      const lv=Math.round(l.amt*0.1);
+      const lv=Math.round(l.amt*rate);
       return `<tr>
         <td style="text-align:center">${l.d?String(l.d).replace(/-/g,'.'):''}</td>
         <td class="l">${escHtml(l.item||'')}</td>
