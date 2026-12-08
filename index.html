@@ -4692,8 +4692,14 @@ async function refreshTsDocSeqFromDb(){
 async function suggestTsDocNo(tradeDate){
   await refreshTsDocSeqFromDb();
   const ymd=tsDateKey(tradeDate);
-  const next=(+MY.doc_seq.ts[ymd]||0)+1;
-  return formatDocNo('ts', ymd, next);
+  // 공유 채번은 프린트·메일 때 올라가므로, 아직 안 뽑은 명세서가 품목에 쓴 번호도 건너뛴다
+  // (담당자별로 따로 발행할 때 두 번째 장이 같은 번호를 받지 않게)
+  let used=+MY.doc_seq.ts[ymd]||0;
+  orders.forEach(o=>(o.items||[]).forEach(it=>{
+    const seq=parseTsDocSeq(it.ts_no, ymd);
+    if(seq>used) used=seq;
+  }));
+  return formatDocNo('ts', ymd, used+1);
 }
 /** 품목 묶음에서 재사용할 명세 번호 선택 (선호값 → 최고 -Rn) */
 function pickTsReuseNo(items, preferred){
@@ -4962,9 +4968,18 @@ function persistTsNosFromOverlay(){
       }
     });
     const co=sellerCompany(company)||company;
+    // 이 장의 품목만 다룬다. 한 창에 담당자별로 여러 장이 있으면, 예전에는 장마다
+    // 같은 회사 품목 전체에 번호를 덮어써서 마지막 장 번호로 모두 바뀌었다.
+    const pageKeys=new Set(String(page.dataset.tsItems||'').split(',').filter(Boolean));
+    const pageItems=metaItems.filter(it=>(!co || sellerCompany(it.seller)===co)
+      && (!pageKeys.size || pageKeys.has(`${it.order_no}#${it.item_idx}`)));
+    // 담당자를 고치기 전 기준으로 이 장의 받는 쪽(회사+담당자+주소)을 잡아 둔다
+    const rks=new Set(pageItems.map(it=>{
+      const o=orders.find(x=>x.no===it.order_no);
+      return tsRecipientKey((o&&o.items&&o.items[it.item_idx])||it);
+    }).filter(Boolean));
     const familySeedNos=[];
-    metaItems.forEach(it=>{
-      if(co && sellerCompany(it.seller)!==co) return;
+    pageItems.forEach(it=>{
       const o=orders.find(x=>x.no===it.order_no);
       if(!o || !o.items || !o.items[it.item_idx]) return;
       const tgt=o.items[it.item_idx];
@@ -4986,31 +5001,18 @@ function persistTsNosFromOverlay(){
       stripTsRevSuffix(origFromDom||''),
       ...familySeedNos.map(stripTsRevSuffix)
     ].filter(Boolean))];
-    const ships=new Set(
-      metaItems
-        .filter(it=>!co || sellerCompany(it.seller)===co)
-        .map(it=>sellShipOf(it))
-        .filter(Boolean)
-    );
-    // 번호 없는 형제는 이 명세서와 담당자·주소가 같은 품목만 채운다
-    const rks=new Set(
-      metaItems
-        .filter(it=>!co || sellerCompany(it.seller)===co)
-        .map(it=>{
-          const o=orders.find(x=>x.no===it.order_no);
-          return tsRecipientKey((o&&o.items&&o.items[it.item_idx])||it);
-        })
-        .filter(Boolean)
-    );
+    const ships=new Set(pageItems.map(it=>sellShipOf(it)).filter(Boolean));
     if(co && (bases.length || ships.size)){
       orders.forEach(o=>{
         (o.items||[]).forEach(item=>{
           if(!(+item.samt>0)) return;
           if(sellerCompany(item.seller)!==co) return;
+          // 같은 번호 가족이라도 담당자·주소가 다른 품목은 다른 명세서다
+          if(!rks.has(tsRecipientKey(item))) return;
           const cur=String(item.ts_no||'').trim();
           const orig=resolveTsOrig(item, cur);
           const familyHit=bases.some(b=>cur===b || stripTsRevSuffix(cur)===b || orig===b || sameTsDocFamily(item, no, origFromDom||b));
-          const shipHit=!cur && ships.has(sellShipOf(item)) && rks.has(tsRecipientKey(item));
+          const shipHit=!cur && ships.has(sellShipOf(item));
           if(!familyHit && !shipHit) return;
           if(cur && !familyHit) return;
           item.ts_no=no;
@@ -5397,7 +5399,9 @@ function tsPageHtml({company, seller, contact, addr, its, dy, dm, dd, tsNo, tsOr
   const curNo=String(tsNo||'').trim();
   const origNo=stripTsRevSuffix(String(tsOrig||'').trim() || curNo);
   const showOrig=!!(origNo && origNo!==curNo);
-  return `<div class="a4-page${sepClass||''}">
+  // 이 장에 들어간 품목 (저장할 때 다른 장의 품목에 번호·담당자를 덮어쓰지 않도록)
+  const itemKeys=(its||[]).filter(r=>r.order_no!=null&&r.item_idx!=null).map(r=>`${r.order_no}#${r.item_idx}`).join(',');
+  return `<div class="a4-page${sepClass||''}" data-ts-items="${escHtml(itemKeys)}">
     <div class="ts-title">거 래 명 세 표</div>
     <div class="ts-no-block">
       ${showOrig?`<div class="ts-no-orig">${escHtml(origNo)}</div>`:''}
