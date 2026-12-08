@@ -226,7 +226,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
 .ts-no-block{display:flex;flex-direction:column;align-items:flex-end;width:100%;margin:0 0 14px;gap:2px;box-sizing:border-box}
 .ts-no-orig{font-size:11px;color:#888;line-height:1.3;font-variant-numeric:tabular-nums}
 .ts-no{display:flex;justify-content:flex-end;align-items:baseline;gap:3px;width:100%;font-size:12px;color:#333;margin:0;padding:0;box-sizing:border-box}
-.ts-no-input{border:1px solid transparent;background:transparent;width:auto!important;min-width:0!important;max-width:100%;flex:0 0 auto;text-align:left;font:inherit;font-size:12px;color:#333;padding:0;margin:0;border-radius:3px;box-sizing:content-box;line-height:1.4}
+.ts-no-input{border:1px solid transparent;background:transparent;width:auto!important;min-width:0!important;max-width:100%;flex:0 0 auto;text-align:right;font:inherit;font-size:12px;color:#333;padding:0;margin:0;border-radius:3px;box-sizing:content-box;line-height:1.4}
 .ts-no-input:hover{background:#fffde7;border-color:#fde68a;padding:1px 3px;margin:-1px -3px}
 .ts-no-input:focus{background:#fff9c4;border-color:#f59e0b;outline:none;padding:1px 3px;margin:-1px -3px}
 .ts-dateno{font-size:12px;color:#111;margin-bottom:16px}
@@ -4884,9 +4884,12 @@ async function confirmTsDocNo(tradeDate, opts={}){
   }
   return finalNo;
 }
+/** 문서번호 칸 너비(글자 수). 글자 수만큼만 주면 영문 대문자·숫자가 평균 글자폭보다 넓어
+ *  글꼴(맑은 고딕 등)·PDF 변환에 따라 오른쪽이 잘리므로 여유를 둔다. 글자는 오른쪽 정렬 */
+function tsNoInputSize(v){ return Math.max(String(v||'').length+3, 10); }
 function onTsDocNoInput(el){
   if(el){
-    el.size=Math.max((el.value||'').length, 8);
+    el.size=tsNoInputSize(el.value);
   }
   // 채번은 프린트·메일 발송 시에만 — 입력 중/닫기만으로는 순번을 올리지 않음
 }
@@ -5405,7 +5408,7 @@ function tsPageHtml({company, seller, contact, addr, its, dy, dm, dd, tsNo, tsOr
     <div class="ts-title">거 래 명 세 표</div>
     <div class="ts-no-block">
       ${showOrig?`<div class="ts-no-orig">${escHtml(origNo)}</div>`:''}
-      <div class="ts-no"><input class="ts-no-input" data-ts-orig="${escHtml(origNo)}" size="${Math.max(curNo.length, 8)}" value="${escHtml(curNo)}" title="클릭해서 문서번호 수정" oninput="onTsDocNoInput(this)"></div>
+      <div class="ts-no"><input class="ts-no-input" data-ts-orig="${escHtml(origNo)}" size="${tsNoInputSize(curNo)}" value="${escHtml(curNo)}" title="클릭해서 문서번호 수정" oninput="onTsDocNoInput(this)"></div>
     </div>
     <div class="ts-meta">
       <div class="ts-meta-hd"><div class="ts-side-hd">공급받는자</div><div class="ts-side-hd">공급자</div></div>
