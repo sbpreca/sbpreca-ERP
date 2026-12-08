@@ -5048,14 +5048,13 @@ async function saveDocOverlay(){
   if(btn) btn.disabled=true;
   try{
     if(kind==='ts'){
-      // 고친 담당자는 설정에도 저장 (data-reg가 새 값이 되어 품목은 설정을 따르게 된다)
-      try{ await saveTsContactsToSettings(); }catch(e){ console.warn(e); }
+      // 고친 담당자는 이 명세서 품목에만 저장한다 (설정은 그대로라 다른 서류는 바뀌지 않음)
       try{ persistTsNosFromOverlay(); }catch(e){ console.warn(e); }
     }else if(kind==='quote'){
       await persistQuoteFromOverlay();
     }else if(kind==='po'){
-      // 고친 인수 담당자는 설정에도 저장 (data-reg가 새 값이 되어 품목은 설정을 따르게 된다)
-      try{ await savePoContactsToSettings(); }catch(e){ console.warn(e); }
+      // 고친 인수 담당자는 이 발주서 품목에만 저장한다. 설정에 올리면 같은 납품처를 쓰는
+      // 다른 발주서 담당자까지 모두 바뀌어서, 발주서마다 담당자를 따로 둘 수 없었다.
       persistPoFromOverlay();
     }
     clearTimeout(_persistTimer);
@@ -5361,70 +5360,6 @@ async function loadRegisteredDeliverToDoc(){
   document.querySelectorAll('#doc-content input[data-reg]').forEach(inp=>{ inp.dataset.orig=(inp.value||'').trim(); });
   refreshLoadRegBtn();
 }
-/**
- * 서류에서 고친 납품 담당자를 설정에 저장한다: 등록 배송지 → (배송지가 하나뿐이면) 그 배송지 → 매출처 담당자 순.
- * 예전 값을 그대로 복사해 둔 품목은 복사본을 지워 다시 설정을 따르게 한다. 저장했으면 true.
- */
-async function saveDeliverContactToSettings(company, siteName, contact, oldReg){
-  const olds=[oldReg, contact];
-  const site=findDeliverySite(company, siteName);
-  const sites=getDeliverySites(company);
-  const target=site || ((!siteName && sites.length===1) ? sites[0] : null);
-  if(target){
-    olds.push(target.contact);
-    target.contact=contact;
-    await saveConfigToDb();
-  }else{
-    // 매출처는 '회사_품목'처럼 여러 이름으로 등록돼 있을 수 있어 같은 회사는 모두 바꾼다
-    const keys=Object.keys(SELLERS).filter(k=>k===company || sellerCompany(k)===company);
-    if(!keys.length) return false;
-    for(const k of keys){
-      olds.push(SELLERS[k].contact);
-      SELLERS[k].contact=contact;
-      await saveSellerToDb(k, SELLERS[k]);
-    }
-  }
-  releaseDeliverSnapshots(company, {contact:olds});
-  return true;
-}
-/** 서류 입력칸(data-company·data-site)에서 고친 담당자만 설정에 저장. 저장한 칸 수를 돌려준다 */
-async function saveDocContactInputsToSettings(els){
-  let saved=0;
-  for(const el of els){
-    const company=el.dataset.company||'';
-    const siteName=el.dataset.site||'';
-    const contact=(el.value||'').replace(/\u3000/g,' ').trim();
-    if(!company||!contact) continue;
-    // 고치지 않았거나 이미 설정과 같으면 건너뜀
-    if(('orig' in el.dataset) && contact===el.dataset.orig) continue;
-    if(('reg' in el.dataset) && sameDocText(contact, el.dataset.reg)) continue;
-    if(await saveDeliverContactToSettings(company, siteName, contact, el.dataset.reg)){
-      el.dataset.reg=contact;
-      saved++;
-    }
-  }
-  if(saved){
-    if(typeof renderSellerContacts==='function') renderSellerContacts();
-    if(typeof renderDeliverySites==='function') renderDeliverySites();
-  }
-  return saved;
-}
-/** 거래명세표 [저장]: 고친 담당자를 설정에도 저장 */
-async function saveTsContactsToSettings(){
-  return saveDocContactInputsToSettings([...document.querySelectorAll('.ts-contact-input')]);
-}
-/** 발주서 [저장]: 하단 인수 담당자를 고쳤으면 설정에도 저장 (같은 장에서 납품처를 바꾼 경우는 제외) */
-async function savePoContactsToSettings(){
-  const els=[];
-  document.querySelectorAll('#doc-content .a4-page[data-po-order]').forEach(page=>{
-    const disp=page.querySelector('input.po-deliver-input');
-    if(disp && ('orig' in disp.dataset) && (disp.value||'').trim()!==disp.dataset.orig) return;
-    const inp=page.querySelector('input.po-contact-input');
-    if(inp) els.push(inp);
-  });
-  return saveDocContactInputsToSettings(els);
-}
-
 /* ── 거래명세표: 선택 품목, A4 고정 ── */
 function tsPageHtml({company, seller, contact, addr, its, dy, dm, dd, tsNo, tsOrig, sepClass, tradeDate}){
   const FIXED_ROWS=DOC_LINE_ROWS;
