@@ -709,7 +709,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
             <th class="r" style="width:120px">금액조정</th>
             <th class="r" style="width:130px">실지급액</th>
             <th style="width:110px">출금예정일</th>
-            <th style="width:70px;text-align:center">출금확인</th>
+            <th style="width:170px;text-align:center">출금확인 · 실제 출금일</th>
           </tr></thead>
           <tbody id="cf-pay-body"></tbody>
         </table>
@@ -728,7 +728,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
             <th class="r" style="width:120px">금액조정</th>
             <th class="r" style="width:130px">실수령액</th>
             <th style="width:110px">입금예정일</th>
-            <th style="width:70px;text-align:center">입금확인</th>
+            <th style="width:170px;text-align:center">입금확인 · 실제 입금일</th>
           </tr></thead>
           <tbody id="cf-recv-body"></tbody>
         </table>
@@ -1665,12 +1665,35 @@ function isCashConfirmedNow(kind, name, tradeMo, dueDate){
   }
   return false;
 }
+// 실제 입금·출금일: cfdt_{buy|sell}_{업체}_{거래월}_{예정일} = 'YYYY-MM-DD' (조회월과 무관)
+// 지난 달 말 기준 잔액(대차대조표)을 예정일 대신 이 날짜로 계산한다.
+function cfDateKey(kind, name, tradeMo, due){
+  return `cfdt_${kind}_${name}_${tradeMo||''}_${due||''}`;
+}
+function cashPaidDate(kind, name, tradeMo, due){
+  const v=closingState[cfDateKey(kind, name, tradeMo, due)];
+  return /^\d{4}-\d{2}-\d{2}$/.test(v||'') ? v : '';
+}
+function saveCfDate(kind, name, tradeMo, due, value){
+  const k=cfDateKey(kind, name, tradeMo, due);
+  if(value){ closingState[k]=value; persistClosing(); }
+  else { delete closingState[k]; sb.from('closing_state').delete().eq('key', k); }
+}
 async function saveCfCheck(key, checked){
   const keys=[key];
   const parsed=parseCfCheckKey(key);
   if(parsed) keys.push(cfOkKey(parsed.kind, parsed.name, parsed.tradeMo, parsed.due));
+  if(parsed && parsed.tradeMo) keys.push(cfDateKey(parsed.kind, parsed.name, parsed.tradeMo, parsed.due));
   if(checked){
-    keys.forEach(k=>{ closingState[k]='확인'; });
+    keys.forEach(k=>{ if(!k.startsWith('cfdt_')) closingState[k]='확인'; });
+    // 실제 날짜 기본값: 예정일이 지났으면 예정일, 아직이면 오늘 (확인 옆 날짜 칸에서 고친다)
+    if(parsed && parsed.tradeMo){
+      const dk=cfDateKey(parsed.kind, parsed.name, parsed.tradeMo, parsed.due);
+      if(!closingState[dk]){
+        const today=cashflowToday().today;
+        closingState[dk]=(parsed.due && /^\d{4}-\d{2}-\d{2}$/.test(parsed.due) && parsed.due<=today) ? parsed.due : today;
+      }
+    }
     persistClosing();
   }else{
     keys.forEach(k=>{ delete closingState[k]; });
@@ -6561,6 +6584,13 @@ function openAdvanceBalances(asof){
   const {today, todayMo}=asof||now;
   const useConfirm=today>=now.today;
   const isCashConfirmed=(...a)=>useConfirm && isCashConfirmedNow(...a);
+  // 그날 아직 안 오간 외상: 실제 입금·출금일이 있으면 그 날짜로, 없으면 예정일·확인 표시로 본다
+  const isOpenOnDate=(kind, p)=>{
+    if(!p.tradeMo || p.tradeMo>todayMo) return false;
+    const paid=cashPaidDate(kind, p.name, p.tradeMo, p.dueDate||'');
+    if(paid) return paid>today;
+    return isOpenBalancePart(p, today, todayMo) && !isCashConfirmed(kind, p.name, p.tradeMo, p.dueDate||'');
+  };
   const sales=buildSalesParts();
   const names=[];
   const addName=n=>{
@@ -6579,8 +6609,7 @@ function openAdvanceBalances(asof){
   const advUsage=linkedAdvanceUsage();
   names.forEach(name=>{
     const payLines=[];
-    _purchaseParts.filter(p=>sameParty(p.name, name) && isOpenBalancePart(p, today, todayMo)).forEach(p=>{
-      if(isCashConfirmed('buy', p.name, p.tradeMo, p.dueDate||'')) return;
+    _purchaseParts.filter(p=>sameParty(p.name, name) && isOpenOnDate('buy', p)).forEach(p=>{
       const gross=Math.round(p.amt*1.1);
       const net=gross-(p.deduct||0);
       if(!net) return;
@@ -6608,8 +6637,7 @@ function openAdvanceBalances(asof){
     if(payLines.length) blocks.push({name, kind:'pay', lines:payLines, total:0});
 
     const recvLines=[];
-    sales.filter(p=>sameParty(p.name, name) && isOpenBalancePart(p, today, todayMo)).forEach(p=>{
-      if(isCashConfirmed('sell', p.name, p.tradeMo, p.dueDate||'')) return;
+    sales.filter(p=>sameParty(p.name, name) && isOpenOnDate('sell', p)).forEach(p=>{
       const gross=p.amt+sellVatOf(p.name, p.amt);
       const net=gross-(p.deduct||0);
       if(!net) return;
@@ -7145,6 +7173,9 @@ function renderCashflow(){
         <td style="text-align:center">
           <input type="checkbox" ${cfPayChecked?'checked':''} title="출금확인"
             onchange="saveCfCheck('${cfPayKey}',this.checked);renderCashflow()">
+          ${cfPayChecked?`<input type="date" value="${cashPaidDate('buy', name, tradeMo, due)}" title="실제 출금일 (지난달 잔액 계산에 써요)"
+            style="width:118px;font-size:11px;padding:2px 4px;margin-left:4px;border:1px solid #cbd5e1;border-radius:4px"
+            onchange="saveCfDate('buy','${escHtml(name).replace(/'/g,"\\'")}','${tradeMo}','${due}',this.value)">`:''}
         </td>
       </tr>`;
     }).join('');
@@ -7177,6 +7208,9 @@ function renderCashflow(){
         <td style="text-align:center">
           <input type="checkbox" ${cfRecvChecked?'checked':''} title="입금확인"
             onchange="saveCfCheck('${cfRecvKey}',this.checked);renderCashflow()">
+          ${cfRecvChecked?`<input type="date" value="${cashPaidDate('sell', name, tradeMo, due)}" title="실제 입금일 (지난달 잔액 계산에 써요)"
+            style="width:118px;font-size:11px;padding:2px 4px;margin-left:4px;border:1px solid #cbd5e1;border-radius:4px"
+            onchange="saveCfDate('sell','${escHtml(name).replace(/'/g,"\\'")}','${tradeMo}','${due}',this.value)">`:''}
         </td>
       </tr>`;
     }).join('');
