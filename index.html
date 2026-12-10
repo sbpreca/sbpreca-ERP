@@ -380,6 +380,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
       <div class="field"><label>발주 번호</label><input id="f-no"></div>
       <div class="field"><label>발주일</label><input type="date" id="f-date"></div>
       <div class="field"><label>담당자</label><select id="f-manager"><option value="이은진">이은진</option><option value="김은희">김은희</option></select></div>
+      <div class="field"><label title="선수금·선급금이 있는 프로젝트일 때만 적어요. 발주서에는 인쇄되지 않아요">프로젝트 <span style="font-weight:400;color:#999">(선수금 있을 때만)</span></label><input id="f-project" list="f-project-list" placeholder="비워 두면 일반 발주" autocomplete="off"><datalist id="f-project-list"></datalist></div>
       <div class="field" style="grid-column:1/-1"><label>특기사항</label><textarea id="f-note" rows="5" placeholder="예: COA 메일 송부 요청 必&#10;줄바꿈해서 여러 줄로 적을 수 있어요" style="width:100%;padding:8px 10px;border:1px solid #ddd;border-radius:5px;font:inherit;font-size:13px;line-height:1.5;resize:vertical;box-sizing:border-box"></textarea></div>
     </div>
     <div class="section-box">
@@ -666,7 +667,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
     <div class="section-box" style="margin-bottom:14px">
       <div class="section-title"><span>📅 분할 입출금 예정</span><span style="font-size:12px;color:#888;font-weight:400;margin-left:8px">앞으로 받을/줄 금액 (양수=수령, 음수=지급)</span></div>
       <table class="data-tbl">
-        <thead><tr><th>업체명</th><th class="r" style="width:140px">금액</th><th style="width:110px">예정일</th><th style="width:110px">세금계산서<br>발행월</th><th style="width:200px" title="이 선수금·선급금을 쓰는 발주. 연결하면 부가세 탭·마감 세액에서 납품월에 잔금만 계산서가 나온 것으로 맞춰요">적용 발주</th><th>비고</th><th style="width:70px;text-align:center">완료</th><th style="width:36px"></th></tr></thead>
+        <thead><tr><th>업체명</th><th class="r" style="width:140px">금액</th><th style="width:110px">예정일</th><th style="width:110px">세금계산서<br>발행월</th><th style="width:200px" title="이 선수금·선급금을 쓰는 프로젝트(또는 발주 하나). 연결하면 그 납품에서 먼저 납품한 달부터 차감해 부가세 탭·마감 세액·현금흐름을 맞춰요">적용 프로젝트·발주</th><th>비고</th><th style="width:70px;text-align:center">완료</th><th style="width:36px"></th></tr></thead>
         <tbody id="cl-split-body"></tbody>
       </table>
       <div style="padding:10px 12px;display:flex;gap:8px;flex-wrap:wrap;border-top:1px solid #eee;align-items:center">
@@ -674,7 +675,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
         <input type="number" id="sp-new-amt" placeholder="금액 (음수=지급)" style="width:140px" onchange="refreshNewSplitOrderOptions()">
         <input type="date" id="sp-new-date" style="width:130px">
         <input type="month" id="sp-new-tax" style="width:120px">
-        <select id="sp-new-order" style="width:200px;font-size:12px" title="이 선수금·선급금을 쓰는 발주 (업체명·금액을 먼저 넣으면 목록이 나와요)"><option value="">적용 발주 (선택)</option></select>
+        <select id="sp-new-order" style="width:200px;font-size:12px" title="이 선수금·선급금을 쓰는 프로젝트 또는 발주 (업체명·금액을 먼저 넣으면 목록이 나와요)"><option value="">적용 프로젝트·발주 (선택)</option></select>
         <input id="sp-new-note" placeholder="비고" style="width:100px">
         <label style="font-size:12px;white-space:nowrap;display:flex;align-items:center;gap:4px"><input type="checkbox" id="sp-new-vat" checked> VAT포함</label>
         <button class="btn btn-save" onclick="addSplitPayment()">+ 추가</button>
@@ -2387,6 +2388,9 @@ function normalizeCfg(cfg){
   if(!cfg.doc_mail||typeof cfg.doc_mail!=='object') cfg.doc_mail={};
   if(!cfg.po_docs||typeof cfg.po_docs!=='object') cfg.po_docs={};
   if(!cfg.ts_item_docs||typeof cfg.ts_item_docs!=='object') cfg.ts_item_docs={};
+  // 발주번호 → 프로젝트명, 분할 입출금 id → 프로젝트명 (선수금·선급금을 프로젝트 납품에서 차감)
+  if(!cfg.order_projects||typeof cfg.order_projects!=='object') cfg.order_projects={};
+  if(!cfg.split_projects||typeof cfg.split_projects!=='object') cfg.split_projects={};
   if(!cfg.quote_pay) cfg.quote_pay=DEFAULT_CFG.quote_pay;
   if(!cfg.quote_valid) cfg.quote_valid=DEFAULT_CFG.quote_valid;
   cfg.quote_note=normalizeQuoteNote(cfg.quote_note);
@@ -3487,7 +3491,23 @@ function commitFormOrder(){
   }
   _formSourceNo=no;
   persist(no);
+  saveOrderProjectFromForm(no, sourceNo);
   return o;
+}
+/** 발주 입력 화면의 [프로젝트] 칸을 설정(MY.order_projects)에 저장. 비우면 일반 발주 */
+function fillProjectDatalist(){
+  const dl=document.getElementById('f-project-list');
+  if(dl) dl.innerHTML=allProjectNames().map(p=>`<option value="${escHtml(p)}">`).join('');
+}
+function saveOrderProjectFromForm(no, sourceNo){
+  const el=document.getElementById('f-project');
+  if(!el || !no) return;
+  if(!MY.order_projects||typeof MY.order_projects!=='object') MY.order_projects={};
+  const name=String(el.value||'').replace(/\s+/g,' ').trim();
+  const before=JSON.stringify(MY.order_projects);
+  if(sourceNo && sourceNo!==no) delete MY.order_projects[sourceNo];
+  if(name) MY.order_projects[no]=name; else delete MY.order_projects[no];
+  if(JSON.stringify(MY.order_projects)!==before) saveConfigToDb().catch(e=>console.warn('프로젝트 저장 실패', e));
 }
 async function refreshOrderFromDb(no){
   if(!no) return null;
@@ -3530,6 +3550,8 @@ function initForm(){
   document.getElementById('f-no').value=nextNo();
   document.getElementById('f-date').value=new Date().toISOString().slice(0,10);
   document.getElementById('f-note').value=MY.note||'';
+  if(document.getElementById('f-project')) document.getElementById('f-project').value='';
+  fillProjectDatalist();
   document.getElementById('items-body').innerHTML='';
   addRow();addRow();calcS();
 }
@@ -3541,6 +3563,8 @@ function loadOrder(no){
   document.getElementById('f-date').value=o.date;
   document.getElementById('f-manager').value=o.manager||'이은진';
   document.getElementById('f-note').value=o.note||'';
+  if(document.getElementById('f-project')) document.getElementById('f-project').value=orderProjectOf(o.no);
+  fillProjectDatalist();
   document.getElementById('items-body').innerHTML='';
   o.items.forEach(it=>addRow(it));calcS();
 }
@@ -6160,14 +6184,32 @@ function splitSupplyAmt(s){
  * 선수금은 그 매출처 품목 전체, 선급금은 그 매입처 품목만 본다. */
 function splitOrderNo(s){ return String((s&&s.order_no)||'').trim(); }
 function splitIsSell(s){ return (+s.amount||0)>0; }
-/** 연결 발주 안에서 이 업체(매출처·매입처) 품목 */
+/* ── 프로젝트: 발주마다 적어 두는 이름. 비워 두면 일반 발주 ── */
+function orderProjectOf(no){ return String(((MY&&MY.order_projects)||{})[no]||'').trim(); }
+function allProjectNames(){
+  return [...new Set(Object.values((MY&&MY.order_projects)||{}).map(v=>String(v||'').trim()).filter(Boolean))]
+    .sort((a,b)=>a.localeCompare(b,'ko'));
+}
+function splitProjectName(s){ return s ? String(((MY&&MY.split_projects)||{})[String(s.id)]||'').trim() : ''; }
+/** 선수금·선급금이 어디에 쓰이는지: 'P:프로젝트명' / 발주번호 / '' (연결 안 함). 프로젝트가 우선 */
+function splitLinkKey(s){
+  const p=splitProjectName(s);
+  if(p) return 'P:'+p;
+  return splitOrderNo(s);
+}
+function splitLinkLabel(s){
+  const p=splitProjectName(s);
+  return p ? `프로젝트 ${p}` : `발주 ${splitOrderNo(s)}`;
+}
+/** 연결한 프로젝트(그 이름의 발주 전체) 또는 발주 안에서 이 업체(매출처·매입처) 품목 */
 function splitLinkedItems(s){
+  const proj=splitProjectName(s);
   const no=splitOrderNo(s);
-  if(!no) return [];
-  const o=orders.find(x=>x.no===no);
-  if(!o) return [];
+  if(!proj && !no) return [];
+  const list=proj ? orders.filter(o=>orderProjectOf(o.no)===proj) : orders.filter(x=>x.no===no).slice(0,1);
+  if(!list.length) return [];
   const sell=splitIsSell(s);
-  return (o.items||[]).filter(i=>{
+  return list.flatMap(o=>o.items||[]).filter(i=>{
     if(i.closing_sell_exclude) return false;
     return sell ? (+i.samt>0 && partyMatch(s.company||'', sellerCompany(i.seller)||''))
                 : (+i.bamt>0 && i.buyer && partyMatch(s.company||'', i.buyer));
@@ -6181,9 +6223,9 @@ function splitLinkedItems(s){
 function linkedAdvanceUsage(){
   const groups=new Map();
   splitPayments.forEach(s=>{
-    if(!splitOrderNo(s) || !(+s.amount)) return;
+    if(!splitLinkKey(s) || !(+s.amount)) return;
     const its=splitLinkedItems(s);
-    const key=splitOrderNo(s)+'|'+(splitIsSell(s)?'sell':'buy')+'|'+normParty(s.company||'');
+    const key=splitLinkKey(s)+'|'+(splitIsSell(s)?'sell':'buy')+'|'+normParty(s.company||'');
     if(!groups.has(key)) groups.set(key, {splits:[], items:its, sell:splitIsSell(s)});
     groups.get(key).splits.push(s);
   });
@@ -6227,18 +6269,18 @@ function linkedAdvanceRows(cm){
   const rows=[];
   const usage=linkedAdvanceUsage();
   splitPayments.forEach(s=>{
-    const no=splitOrderNo(s);
-    if(!no || !(+s.amount)) return;
+    if(!splitLinkKey(s) || !(+s.amount)) return;
+    const lbl=splitLinkLabel(s);
     const type=splitIsSell(s)?'sell':'buy';
     const kind=type==='sell'?'선수금':'선급금';
     const sup=splitSupplyAmt(s);
     const taxMo=(s.tax_date||'').slice(0,7);
     const list=usage.get(s)||[];
-    if(taxMo===cm) rows.push({type, company:s.company||'', amount:sup, note:`${kind} 계산서 (발주 ${no})`, split:s});
+    if(taxMo===cm) rows.push({type, company:s.company||'', amount:sup, note:`${kind} 계산서 (${lbl})`, split:s});
     list.filter(x=>x.month===cm).forEach(x=>{
       const after=sup-list.filter(y=>y.month<=cm).reduce((t,y)=>t+y.used,0);
       rows.push({type, company:s.company||'', amount:-x.used,
-        note:`${kind} 사용 (발주 ${no}) · 남은 ${kind} ${fmtW(after)}`, split:s});
+        note:`${kind} 사용 (${lbl}) · 남은 ${kind} ${fmtW(after)}`, split:s});
     });
   });
   return rows;
@@ -6264,6 +6306,10 @@ function linkedAdvanceLeftCash(s, usage, todayMo){
 function splitOrderOptionsHtml(company, amount, selected){
   const sell=(+amount||0)>0;
   const co=String(company||'').trim();
+  // 프로젝트: 그 업체 품목이 들어 있는 프로젝트를 먼저 보여 준다
+  const projs=co ? allProjectNames().filter(p=>orders.some(o=>orderProjectOf(o.no)===p && (o.items||[]).some(i=>sell
+      ? (+i.samt>0 && partyMatch(co, sellerCompany(i.seller)||''))
+      : (+i.bamt>0 && i.buyer && partyMatch(co, i.buyer))))) : [];
   const cands=co ? orders.filter(o=>(o.items||[]).some(i=>sell
       ? (+i.samt>0 && partyMatch(co, sellerCompany(i.seller)||''))
       : (+i.bamt>0 && i.buyer && partyMatch(co, i.buyer))))
@@ -6271,7 +6317,12 @@ function splitOrderOptionsHtml(company, amount, selected){
     .slice(0,60) : [];
   const sel=String(selected||'').trim();
   let html='<option value="">연결 안 함</option>';
-  if(sel && !cands.some(o=>o.no===sel)) html+=`<option value="${escHtml(sel)}" selected>${escHtml(sel)} (목록에 없음)</option>`;
+  if(sel.startsWith('P:') && !projs.includes(sel.slice(2))) projs.unshift(sel.slice(2));
+  if(projs.length){
+    html+='<optgroup label="프로젝트">'+projs.map(p=>`<option value="${escHtml('P:'+p)}"${('P:'+p)===sel?' selected':''}>📁 ${escHtml(p)} (발주 ${orders.filter(o=>orderProjectOf(o.no)===p).length}건)</option>`).join('')+'</optgroup>';
+  }
+  html+='<optgroup label="발주 하나만">';
+  if(sel && !sel.startsWith('P:') && !cands.some(o=>o.no===sel)) html+=`<option value="${escHtml(sel)}" selected>${escHtml(sel)} (목록에 없음)</option>`;
   cands.forEach(o=>{
     const its=(o.items||[]).filter(i=>sell?partyMatch(co, sellerCompany(i.seller)||''):(i.buyer&&partyMatch(co,i.buyer)));
     const first=(its[0]&&its[0].item)||'';
@@ -6280,7 +6331,29 @@ function splitOrderOptionsHtml(company, amount, selected){
     const label=`${o.no} · ${first}${its.length>1?` 외 ${its.length-1}`:''} · ${done?(mo+' 납품'):'미납품'}`;
     html+=`<option value="${escHtml(o.no)}"${o.no===sel?' selected':''}>${escHtml(label)}</option>`;
   });
-  return html;
+  return html+'</optgroup>';
+}
+/** 분할 입출금 [적용 프로젝트·발주] 저장: 'P:이름'은 설정에, 발주번호는 split_payments.order_no에 */
+async function saveSplitLink(id, value){
+  const s=splitPayments.find(x=>String(x.id)===String(id));
+  if(!s) return;
+  const v=String(value||'').trim();
+  if(!MY.split_projects||typeof MY.split_projects!=='object') MY.split_projects={};
+  const key=String(s.id);
+  const prevProj=MY.split_projects[key];
+  if(v.startsWith('P:')){
+    MY.split_projects[key]=v.slice(2);
+    const ok=await saveConfigToDb();
+    if(!ok){ if(prevProj) MY.split_projects[key]=prevProj; else delete MY.split_projects[key]; alert('저장하지 못했어요. 다시 골라주세요.'); renderAdvancePayments(); return; }
+    if(splitOrderNo(s)) await saveSplitField(s.id, 'order_no', '');
+    renderClosing();
+    return;
+  }
+  if(prevProj){
+    delete MY.split_projects[key];
+    await saveConfigToDb();
+  }
+  await saveSplitField(s.id, 'order_no', v);
 }
 function refreshNewSplitOrderOptions(){
   const el=document.getElementById('sp-new-order');
@@ -6318,17 +6391,17 @@ function allocatePurchaseAdvances(parts){
   const applied=new Map();
   // 발주에 연결한 선급금: 그 매입처 납품월마다 앞에서부터 쓴 만큼만 그달 지급액에서 뺀다
   const usage=linkedAdvanceUsage();
-  splitPayments.filter(s=>s.amount<0 && splitOrderNo(s)).forEach(s=>{
+  splitPayments.filter(s=>s.amount<0 && splitLinkKey(s)).forEach(s=>{
     (usage.get(s)||[]).forEach(u=>{
       const part=parts.filter(p=>partyMatch(p.name, s.company||'') && p.tradeMo===u.month)
         .sort((a,b)=>String(a.dueDate).localeCompare(String(b.dueDate)))[0];
       if(!part) return;
       part.deduct+=linkedUsageCash(s, u.used);
-      part.deductNotes.push(`${s.note||'선급금'} (발주 ${splitOrderNo(s)})`);
+      part.deductNotes.push(`${s.note||'선급금'} (${splitLinkLabel(s)})`);
       if(!applied.has(s.id)) applied.set(s.id, part);
     });
   });
-  splitPayments.filter(s=>s.amount<0 && !splitOrderNo(s)).forEach(s=>{
+  splitPayments.filter(s=>s.amount<0 && !splitLinkKey(s)).forEach(s=>{
     const who=splitProject(s.note);
     const anchor=(s.due_date||s.tax_date||'').slice(0,7);
     let candidates=parts.filter(p=>partyMatch(p.name, s.company||''));
@@ -6371,17 +6444,17 @@ function priorReceipts(company, tradeMo, dueDate, used){
   used=used||new Set();
   // 발주에 연결한 선수금: 그 매출처 납품월마다 앞에서부터 쓴 만큼 그달 청구액에서 뺀다
   const usage=linkedAdvanceUsage();
-  splitPayments.filter(s=>s.amount>0 && splitOrderNo(s) && partyMatch(company, s.company||'')).forEach(s=>{
+  splitPayments.filter(s=>s.amount>0 && splitLinkKey(s) && partyMatch(company, s.company||'')).forEach(s=>{
     (usage.get(s)||[]).filter(u=>u.month===tradeMo).forEach(u=>{
       deduct+=linkedUsageCash(s, u.used);
       if(!applied.includes(s.id)) applied.push(s.id);
-      const n=`${s.note||'선수금'} (발주 ${splitOrderNo(s)})`;
+      const n=`${s.note||'선수금'} (${splitLinkLabel(s)})`;
       if(!notes.includes(n)) notes.push(n);
     });
   });
   vatAdjustments.filter(a=>a.type==='sell' && a.year_month===tradeMo && partyMatch(company, a.company||'') && (+a.amount)<0).forEach(a=>{
     const supply=Math.abs(+a.amount||0);
-    const split=splitPayments.find(s=>s.amount>0 && !splitOrderNo(s) && !used.has(s.id) && partyMatch(company, s.company||'') && Math.abs(splitSupplyAmt(s)-supply)<=2);
+    const split=splitPayments.find(s=>s.amount>0 && !splitLinkKey(s) && !used.has(s.id) && partyMatch(company, s.company||'') && Math.abs(splitSupplyAmt(s)-supply)<=2);
     if(split && dueDate && split.due_date && !(split.due_date<dueDate)){
       // 같은 날·이후 입금은 이 줄에서만 보류. 다른 거래월이 가져갈 수 있게 used는 잡지 않음.
       held.push(split.id);
@@ -6396,7 +6469,7 @@ function priorReceipts(company, tradeMo, dueDate, used){
   });
   // 예: 성화전설 9월 매출(11/15 예정) ← 10/15에 받은 1,340,900 (tax_date=9월)
   splitPayments.filter(s=>
-    s.amount>0 && !splitOrderNo(s) && !used.has(s.id) &&
+    s.amount>0 && !splitLinkKey(s) && !used.has(s.id) &&
     partyMatch(company, s.company||'') &&
     (s.tax_date||'').slice(0,7)===tradeMo &&
     dueDate && s.due_date && s.due_date<dueDate
@@ -6520,7 +6593,7 @@ function openAdvanceBalances(){
     });
     _buyAdvanceApplied.forEach((part,id)=>{
       const sp=splitPayments.find(s=>s.id===id);
-      if(!sp || splitOrderNo(sp)) return; // 발주 연결 건은 아래에서 남은 금액만 본다
+      if(!sp || splitLinkKey(sp)) return; // 발주 연결 건은 아래에서 남은 금액만 본다
       if(!(sameParty(part.name, name) || sameParty(sp.company||'', name))) return;
       if(!part.tradeMo || part.tradeMo<=todayMo) return;
       if(!isCashByToday(sp.due_date||sp.tax_date||'', today, todayMo)) return;
@@ -6531,9 +6604,9 @@ function openAdvanceBalances(){
     const linkedLine=(sp, label)=>{
       const left=linkedAdvanceLeftCash(sp, advUsage, todayMo);
       if(!left) return null;
-      return {tradeMo:(sp.tax_date||'').slice(0,7), due:sp.due_date||'', gross:0, advance:left, net:-left, note:`${sp.note||label} · 발주 ${splitOrderNo(sp)} 이후 납품`};
+      return {tradeMo:(sp.tax_date||'').slice(0,7), due:sp.due_date||'', gross:0, advance:left, net:-left, note:`${sp.note||label} · ${splitLinkLabel(sp)} 이후 납품`};
     };
-    splitPayments.filter(sp=>sp.amount<0 && splitOrderNo(sp) && sameParty(sp.company||'', name)
+    splitPayments.filter(sp=>sp.amount<0 && splitLinkKey(sp) && sameParty(sp.company||'', name)
       && isCashByToday(sp.due_date||sp.tax_date||'', today, todayMo)).forEach(sp=>{
       const l=linkedLine(sp,'선급금'); if(l) payLines.push(l);
     });
@@ -6550,12 +6623,12 @@ function openAdvanceBalances(){
     sales.filter(p=>sameParty(p.name, name) && p.tradeMo>todayMo).forEach(p=>{
       (p.appliedIds||[]).forEach(id=>{
         const sp=splitPayments.find(s=>s.id===id);
-        if(!sp || splitOrderNo(sp)) return;
+        if(!sp || splitLinkKey(sp)) return;
         if(!isCashByToday(sp.due_date||sp.tax_date||'', today, todayMo)) return;
         recvLines.push({tradeMo:p.tradeMo, due:sp.due_date||'', gross:0, advance:Math.abs(+sp.amount||0), net:-Math.abs(+sp.amount||0), note:(sp.note||'선수금')+' · 이후 납품'});
       });
     });
-    splitPayments.filter(sp=>sp.amount>0 && splitOrderNo(sp) && sameParty(sp.company||'', name)
+    splitPayments.filter(sp=>sp.amount>0 && splitLinkKey(sp) && sameParty(sp.company||'', name)
       && isCashByToday(sp.due_date||sp.tax_date||'', today, todayMo)).forEach(sp=>{
       const l=linkedLine(sp,'선수금'); if(l) recvLines.push(l);
     });
@@ -7293,7 +7366,7 @@ async function renderHometax(){
   const splitSupplyOf = (company, side) => {
     let sum=0;
     splitPayments.forEach(s=>{
-      if(splitOrderNo(s)) return; // 발주에 연결한 건은 linkedAdvanceInvoiceAdj로 본다
+      if(splitLinkKey(s)) return; // 발주에 연결한 건은 linkedAdvanceInvoiceAdj로 본다
       if((s.tax_date||'').slice(0,7)!==cm) return;
       if(!partyMatch(company, s.company||'')) return;
       const amt=+s.amount||0;
@@ -7448,7 +7521,7 @@ function renderAdvancePayments(){
       if(!cm) return true;
       const dueMo = s.due_date ? s.due_date.slice(0,7) : null;
       const taxMo = s.tax_date ? s.tax_date.slice(0,7) : null;
-      return dueMo===cm || taxMo===cm || (!s.settled && !dueMo) || (splitOrderNo(s) && splitUsedMonths(s).includes(cm));
+      return dueMo===cm || taxMo===cm || (!s.settled && !dueMo) || (splitLinkKey(s) && splitUsedMonths(s).includes(cm));
     });
     splitEl.innerHTML = visibleSplits.length
       ? visibleSplits.map(s=>{
@@ -7462,7 +7535,7 @@ function renderAdvancePayments(){
               onchange="saveSplitField('${s.id}','due_date',this.value)"></td>
             <td><input type="month" data-split-id="${s.id}" data-field="tax_date" value="${taxMonth}" style="width:100%;min-width:118px;font-size:11px;border:1px solid #eee;padding:3px;border-radius:4px"
               onchange="saveSplitField('${s.id}','tax_date',this.value)"></td>
-            <td><select style="width:100%;font-size:11px;border:1px solid #eee;padding:3px;border-radius:4px" onchange="saveSplitField('${s.id}','order_no',this.value)">${splitOrderOptionsHtml(s.company, s.amount, s.order_no)}</select></td>
+            <td><select style="width:100%;font-size:11px;border:1px solid #eee;padding:3px;border-radius:4px" onchange="saveSplitLink('${s.id}',this.value)">${splitOrderOptionsHtml(s.company, s.amount, splitLinkKey(s))}</select></td>
             <td><input value="${s.note||''}" style="width:100%;font-size:11px;border:1px solid #eee;padding:3px;border-radius:4px"
               onchange="saveSplitField('${s.id}','note',this.value)"></td>
             <td style="text-align:center"><input type="checkbox" ${s.settled?'checked':''} title="완료"
@@ -7531,7 +7604,9 @@ async function addSplitPayment(){
   const note = document.getElementById('sp-new-note').value.trim();
   if(!company||!amount){ alert('업체명과 금액을 입력해주세요'); return; }
   const is_vat_included = document.getElementById('sp-new-vat').checked;
-  const order_no = (document.getElementById('sp-new-order')||{}).value||'';
+  const link = (document.getElementById('sp-new-order')||{}).value||'';
+  const projName = link.startsWith('P:') ? link.slice(2) : '';
+  const order_no = projName ? '' : link;
   const row={company,amount,due_date,tax_date,note,settled:false,is_vat_included};
   if(order_no) row.order_no=order_no;
   const {data,error} = await sb.from('split_payments').insert(row).select();
@@ -7541,7 +7616,12 @@ async function addSplitPayment(){
     return;
   }
   splitPayments.push(data[0]);
-  if(document.getElementById('sp-new-order')) document.getElementById('sp-new-order').innerHTML='<option value="">적용 발주 (선택)</option>';
+  if(projName && data[0]){
+    if(!MY.split_projects||typeof MY.split_projects!=='object') MY.split_projects={};
+    MY.split_projects[String(data[0].id)]=projName;
+    if(!(await saveConfigToDb())) alert('선수금은 저장했지만 프로젝트 연결은 저장하지 못했어요. 표에서 다시 골라주세요.');
+  }
+  if(document.getElementById('sp-new-order')) document.getElementById('sp-new-order').innerHTML='<option value="">적용 프로젝트·발주 (선택)</option>';
   document.getElementById('sp-new-company').value='';
   document.getElementById('sp-new-amt').value='';
   document.getElementById('sp-new-date').value='';
@@ -7549,7 +7629,7 @@ async function addSplitPayment(){
   document.getElementById('sp-new-note').value='';
   document.getElementById('sp-new-vat').checked=false;
   // 연결 발주가 있으면 마감 세액도 바뀐다
-  if(order_no) renderClosing(); else renderAdvancePayments();
+  if(link) renderClosing(); else renderAdvancePayments();
 }
 
 async function saveSplitField(id, field, value){
@@ -7588,7 +7668,7 @@ async function saveSplitField(id, field, value){
     const el=document.querySelector(`input[data-split-id="${id}"][data-field="tax_date"]`);
     if(el) el.value=next?String(next).slice(0,7):'';
     // 연결 발주가 있는 건은 발행월이 바뀌면 마감 세액도 바뀐다
-    if(splitOrderNo(s)) renderClosing();
+    if(splitLinkKey(s)) renderClosing();
     return;
   }
   if(field==='order_no'){ renderClosing(); return; }
