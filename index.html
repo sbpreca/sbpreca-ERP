@@ -770,7 +770,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
       <div class="section-box">
         <div class="section-title" style="justify-content:space-between">
           <span>📊 매출 세금계산서</span>
-          <span id="ht-sell-summary" style="font-size:12px;color:#666"></span>
+          <span style="display:flex;gap:8px;align-items:center"><span id="ht-sell-summary" style="font-size:12px;color:#666"></span><button class="btn" style="font-size:11px;padding:3px 8px;color:#dc2626;border-color:#fecaca;white-space:nowrap;flex-shrink:0" title="고른 달의 매출 세금계산서 업로드 내역을 모두 지웁니다" onclick="delHometaxMonth('sell')">이 달 매출 삭제</button></span>
         </div>
         <table class="data-tbl">
           <thead><tr>
@@ -778,6 +778,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
             <th class="r">공급가액</th><th class="r">세액</th>
             <th class="r" style="font-weight:700">합계(VAT포함)</th>
             <th style="width:70px;text-align:center">상태</th>
+            <th style="width:32px"></th>
           </tr></thead>
           <tbody id="ht-sell-body"></tbody>
           <tfoot id="ht-sell-foot"></tfoot>
@@ -787,7 +788,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
       <div class="section-box">
         <div class="section-title" style="justify-content:space-between">
           <span>📊 매입 세금계산서</span>
-          <span id="ht-buy-summary" style="font-size:12px;color:#666"></span>
+          <span style="display:flex;gap:8px;align-items:center"><span id="ht-buy-summary" style="font-size:12px;color:#666"></span><button class="btn" style="font-size:11px;padding:3px 8px;color:#dc2626;border-color:#fecaca;white-space:nowrap;flex-shrink:0" title="고른 달의 매입 세금계산서 업로드 내역을 모두 지웁니다" onclick="delHometaxMonth('buy')">이 달 매입 삭제</button></span>
         </div>
         <table class="data-tbl">
           <thead><tr>
@@ -795,6 +796,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
             <th class="r">공급가액</th><th class="r">세액</th>
             <th class="r" style="font-weight:700">합계(VAT포함)</th>
             <th style="width:70px;text-align:center">상태</th>
+            <th style="width:32px"></th>
           </tr></thead>
           <tbody id="ht-buy-body"></tbody>
           <tfoot id="ht-buy-foot"></tfoot>
@@ -7010,6 +7012,33 @@ async function loadTaxInvoices(){
   return data || [];
 }
 
+/** 잘못 올린 세금계산서 한 건 삭제 (홈택스에는 영향 없음, 앱에 올린 내역만) */
+async function delHometaxInvoice(approvalNo, type){
+  const t=taxInvoices.find(x=>String(x.approval_no)===String(approvalNo) && x.type===type);
+  if(!t) return;
+  const label=type==='sell'?'매출':'매입';
+  if(!confirm(`${label} 세금계산서 업로드 내역을 삭제할까요?\n\n${t.issue_date} · ${t.company} · 공급가액 ${fmtW(t.supply_amt)}\n\n※ 앱에 올린 내역만 지워지고 홈택스에는 영향이 없어요.\n※ 지운 내역은 엑셀을 다시 올리면 돌아와요.`)) return;
+  const {error}=await sb.from('tax_invoices').delete().eq('approval_no', t.approval_no).eq('type', type);
+  if(error){ alert('삭제하지 못했어요: '+error.message); return; }
+  taxInvoices=await loadTaxInvoices();
+  showSyncStatus('삭제됨');
+  renderHometax();
+}
+/** 고른 달의 매출 또는 매입 세금계산서 업로드 내역을 모두 삭제 */
+async function delHometaxMonth(type){
+  const cm=(document.getElementById('ht-month')||{}).value||'';
+  if(!cm){ alert('달을 먼저 골라주세요'); return; }
+  const list=taxInvoices.filter(t=>t.type===type && t.year_month===cm);
+  const label=type==='sell'?'매출':'매입';
+  if(!list.length){ alert(`${cm} ${label} 세금계산서 업로드 내역이 없어요`); return; }
+  const supply=list.reduce((s,t)=>s+(+t.supply_amt||0),0);
+  if(!confirm(`${cm} ${label} 세금계산서 ${list.length}건(공급가액 ${fmtW(supply)})을 모두 삭제할까요?\n\n※ 앱에 올린 내역만 지워지고 홈택스에는 영향이 없어요.\n※ 지운 뒤 올바른 엑셀을 다시 올리면 돼요.`)) return;
+  const {error}=await sb.from('tax_invoices').delete().eq('type', type).eq('year_month', cm);
+  if(error){ alert('삭제하지 못했어요: '+error.message); return; }
+  taxInvoices=await loadTaxInvoices();
+  showSyncStatus('삭제됨');
+  renderHometax();
+}
 async function handleHometaxFile(event){
   const file = event.target.files[0];
   if(!file) return;
@@ -7142,17 +7171,19 @@ async function renderHometax(){
     ? sells.map(t=>{
         sellTotal+=+t.supply_amt||0; sellVat+=+t.vat_amt||0;
         const badge = badgeHtml(invoiceStatus(t.company, 'sell'));
+        const delBtn = `<button class="del-btn" title="이 세금계산서 업로드 내역 삭제" onclick="delHometaxInvoice('${escHtml(String(t.approval_no||'')).replace(/'/g,'&#39;')}','sell')">×</button>`;
         return `<tr style="${t.confirmed?'background:#f0fdf4;opacity:0.8':''}">
           <td style="font-size:12px">${t.issue_date}</td>
           <td style="font-size:12px;${t.confirmed?'text-decoration:line-through;color:#999':''}">${t.company}</td>
           <td class="r" style="${t.confirmed?'color:#999':''}">${fmtW(t.supply_amt)}</td>
           <td class="r" style="${t.confirmed?'color:#999':''}">${fmtW(t.vat_amt)}</td>
           <td class="r" style="font-weight:700;${t.confirmed?'color:#999':''}">${fmtW((+t.supply_amt||0)+(+t.vat_amt||0))}</td>
-          <td style="text-align:center">${badge}</td></tr>`;
+          <td style="text-align:center">${badge}</td>
+          <td style="text-align:center">${delBtn}</td></tr>`;
       }).join('')
-    : '<tr><td colspan="6" style="text-align:center;color:#bbb;padding:1.5rem">데이터 없음</td></tr>';
+    : '<tr><td colspan="7" style="text-align:center;color:#bbb;padding:1.5rem">데이터 없음</td></tr>';
   document.getElementById('ht-sell-foot').innerHTML = sells.length
-    ? `<tr class="tot"><td colspan="2">합계</td><td class="r">${fmtW(sellTotal)}</td><td class="r">${fmtW(sellVat)}</td><td class="r">${fmtW(sellTotal+sellVat)}</td><td></td></tr>` : '';
+    ? `<tr class="tot"><td colspan="2">합계</td><td class="r">${fmtW(sellTotal)}</td><td class="r">${fmtW(sellVat)}</td><td class="r">${fmtW(sellTotal+sellVat)}</td><td></td><td></td></tr>` : '';
   document.getElementById('ht-sell-summary').textContent = `${sells.length}건 · ${sells.filter(t=>!invoiceStatus(t.company,'sell').ok).length?('확인 '+sells.filter(t=>!invoiceStatus(t.company,'sell').ok).length):'상태 일치'}`;
 
   // 매입 테이블 (건별)
@@ -7161,17 +7192,19 @@ async function renderHometax(){
     ? buys.map(t=>{
         buyTotal+=+t.supply_amt||0; buyVat+=+t.vat_amt||0;
         const badge = badgeHtml(invoiceStatus(t.company, 'buy'));
+        const delBtn = `<button class="del-btn" title="이 세금계산서 업로드 내역 삭제" onclick="delHometaxInvoice('${escHtml(String(t.approval_no||'')).replace(/'/g,'&#39;')}','buy')">×</button>`;
         return `<tr style="${t.confirmed?'background:#f0fdf4;opacity:0.8':''}">
           <td style="font-size:12px">${t.issue_date}</td>
           <td style="font-size:12px;${t.confirmed?'text-decoration:line-through;color:#999':''}">${t.company}</td>
           <td class="r" style="${t.confirmed?'color:#999':''}">${fmtW(t.supply_amt)}</td>
           <td class="r" style="${t.confirmed?'color:#999':''}">${fmtW(t.vat_amt)}</td>
           <td class="r" style="font-weight:700;${t.confirmed?'color:#999':''}">${fmtW((+t.supply_amt||0)+(+t.vat_amt||0))}</td>
-          <td style="text-align:center">${badge}</td></tr>`;
+          <td style="text-align:center">${badge}</td>
+          <td style="text-align:center">${delBtn}</td></tr>`;
       }).join('')
-    : '<tr><td colspan="6" style="text-align:center;color:#bbb;padding:1.5rem">데이터 없음</td></tr>';
+    : '<tr><td colspan="7" style="text-align:center;color:#bbb;padding:1.5rem">데이터 없음</td></tr>';
   document.getElementById('ht-buy-foot').innerHTML = buys.length
-    ? `<tr class="tot"><td colspan="2">합계</td><td class="r">${fmtW(buyTotal)}</td><td class="r">${fmtW(buyVat)}</td><td class="r">${fmtW(buyTotal+buyVat)}</td><td></td></tr>` : '';
+    ? `<tr class="tot"><td colspan="2">합계</td><td class="r">${fmtW(buyTotal)}</td><td class="r">${fmtW(buyVat)}</td><td class="r">${fmtW(buyTotal+buyVat)}</td><td></td><td></td></tr>` : '';
   document.getElementById('ht-buy-summary').textContent = `${buys.length}건 · ${buys.filter(t=>!invoiceStatus(t.company,'buy').ok).length?('확인 '+buys.filter(t=>!invoiceStatus(t.company,'buy').ok).length):'상태 일치'}`;
 
   // 법인카드 목록 렌더링
