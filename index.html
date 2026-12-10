@@ -9539,17 +9539,15 @@ async function renderBalance(){
     <div class="metric"><div class="metric-lbl">차대변 차액</div><div class="metric-val ${diff===0?'g':'b'}">${fmtW(diff)}</div></div>`;
   const asofE=bsAsofOf(curYm);
   const badge=(t,bg,fg)=>`<span style="display:inline-block;font-size:10px;font-weight:700;padding:1px 6px;border-radius:3px;background:${bg};color:${fg};margin-right:6px">${t}</span>`;
-  // 장부 달과 같은 모양으로 보이게 배지는 쓰지 않는다 (금액을 누르면 고칠 수 있다)
-  const BADGE={};
+  const BADGE={auto:badge('자동','#e0e7ff','#3730a3'), carry:'', manual:badge('수기','#fef3c7','#92400e'), book:''};
   const isBook=view.mode==='book';
   const q=s=>String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;');
+  const inputStyle='width:130px;text-align:right;border:1px solid #ddd;border-radius:4px;padding:4px 6px';
   function amountCell(r){
-    const txt=`<span style="font-variant-numeric:tabular-nums;font-weight:600">${fmtW(r.amount)}</span>`;
     if(r.kind==='carry' || r.kind==='manual')
-      return `<span class="bs-amt" title="눌러서 수정 (이 달부터 이 금액으로 이어져요)" style="cursor:text;border-bottom:1px dashed transparent"
-        onmouseover="this.style.borderBottomColor='#cbd5e1'" onmouseout="this.style.borderBottomColor='transparent'"
-        onclick="bsEditAmount(this,'${q(r.section)}','${q(r.group)}','${q(r.name)}',${r.amount},'${r.kind==='manual'&&r.editable?r.id:''}')">${txt}</span>`;
-    return txt;
+      return `<input type="number" value="${r.amount}" style="${inputStyle}" title="고치면 이 달부터 이 금액으로 이어져요"
+        onchange="bsSetAccount('${q(r.section)}','${q(r.group)}','${q(r.name)}',this.value,'${r.kind==='manual'&&r.editable?r.id:''}')">`;
+    return `<span style="font-variant-numeric:tabular-nums;font-weight:600">${fmtW(r.amount)}</span>`;
   }
   function cmpCells(r){
     if(!isBook) return '';
@@ -9576,21 +9574,19 @@ async function renderBalance(){
         <td>${BADGE[r.kind]||''}${escHtml(r.name)}</td>
         <td class="r" style="padding:4px 8px">${amountCell(r)}</td>
         ${cmpCells(r)}
-        <td style="padding:4px 8px"><input value="${escHtml(r.memo||'')}" placeholder="" style="width:100%;border:1px solid transparent;background:transparent;border-radius:4px;padding:4px 6px;font-size:12px"
-          onfocus="this.style.borderColor='#cbd5e1';this.style.background='#fff'" onblur="this.style.borderColor='transparent';this.style.background='transparent'"
-          onmouseover="if(document.activeElement!==this)this.style.borderColor='#e5e7eb'" onmouseout="if(document.activeElement!==this)this.style.borderColor='transparent'"
+        <td style="padding:4px 8px"><input value="${escHtml(r.memo||'')}" placeholder="" style="width:100%;border:1px solid #e5e7eb;border-radius:4px;padding:4px 6px;font-size:12px"
           onchange="bsSaveMemo('${q(r.section)}','${q(r.name)}',this.value,'${r.memoId||''}')"></td>
         <td style="text-align:center">${delCell(r)}</td>
       </tr>`;
     }).join('');
-    const add=isBook?'':`<div id="bs-add-${section}" style="display:none;padding:8px 12px;gap:8px;flex-wrap:wrap;border-top:1px solid #eee">
+    const add=isBook?'':`<div style="padding:8px 12px;display:flex;gap:8px;flex-wrap:wrap;border-top:1px solid #eee">
         <input id="bs-new-name-${section}" placeholder="새 계정과목" style="width:160px">
         <input type="number" id="bs-new-amt-${section}" placeholder="금액" style="width:130px">
         <button class="btn" onclick="bsAddAccount('${section}')">+ 계정 추가</button>
       </div>`;
     if(!rows.length && isBook) return '';
     return `<div class="section-box" style="margin-bottom:14px">
-      <div class="section-title"><span>${label}${isBook?'':` <button onclick="const a=document.getElementById('bs-add-${section}');a.style.display=a.style.display==='none'?'flex':'none'" title="계정 추가" style="margin-left:6px;border:none;background:none;color:#94a3b8;font-size:12px;cursor:pointer;padding:0 4px">+ 계정</button>`}</span><span style="font-size:13px;color:#666;font-weight:600">소계 ${fmtW(sub)}</span></div>
+      <div class="section-title"><span>${label}</span><span style="font-size:13px;color:#666;font-weight:600">소계 ${fmtW(sub)}</span></div>
       <table class="data-tbl">
         <thead><tr><th>계정과목</th><th class="r" style="width:150px">금액</th>${isBook?`<th class="r" style="width:130px">ERP</th><th class="r" style="width:120px">차이</th>`:''}<th>비고</th><th style="width:36px"></th></tr></thead>
         <tbody>${body||`<tr><td colspan="${cols}" style="text-align:center;color:#bbb;padding:1rem">항목이 없어요</td></tr>`}</tbody>
@@ -9638,21 +9634,6 @@ async function bsSetAccount(section,group,name,value,id){
   else showSyncStatus('저장됨');
   balanceData=await loadBalanceFromDb();
   renderBalance();
-}
-/** 금액 글자를 눌러 그 자리에서 고친다 (Enter·칸 밖 클릭 = 저장, Esc = 취소) */
-function bsEditAmount(el, section, group, name, amount, id){
-  if(el.querySelector('input')) return;
-  const inp=document.createElement('input');
-  inp.type='number'; inp.value=amount;
-  inp.style.cssText='width:130px;text-align:right;border:1px solid #93c5fd;border-radius:4px;padding:3px 6px;font-weight:600';
-  const done=save=>{
-    if(inp.dataset.done) return; inp.dataset.done='1';
-    if(save && String(+inp.value||0)!==String(amount)) bsSetAccount(section, group, name, inp.value, id);
-    else renderBalance();
-  };
-  inp.onkeydown=e=>{ if(e.key==='Enter') done(true); else if(e.key==='Escape') done(false); };
-  inp.onblur=()=>done(true);
-  el.innerHTML=''; el.appendChild(inp); inp.focus(); inp.select();
 }
 async function bsAddAccount(section){
   const name=document.getElementById(`bs-new-name-${section}`).value.trim();
