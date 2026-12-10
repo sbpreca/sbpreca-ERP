@@ -9458,14 +9458,14 @@ function bsView(curYm, data, erp, earnOf){
       seen.add(nm);
       const r={section:it.section, group:it.meta.group, name:it.name, amount:+it.amount||0, kind:'book', note:''};
       const c=cmp.get(nm);
-      if(c) r.cmp=c.amount;
+      if(c){ r.cmp=c.amount; r.cmpKind=c.kind; r.cmpId=c.id; r.cmpEditable=c.editable; }
       else if(!before && BS_BOOK_FLOW[nm] && erp[BS_BOOK_FLOW[nm]]!=null) r.cmp=erp[BS_BOOK_FLOW[nm]];
       return r;
     });
     (before||[]).forEach(c=>{
       const nm=bsNorm(c.name);
       if(seen.has(nm) || !c.amount) return;
-      rows.push({section:c.section, group:c.group, name:c.name, amount:0, cmp:c.amount, kind:'book', note:'', missing:true});
+      rows.push({section:c.section, group:c.group, name:c.name, amount:0, cmp:c.amount, cmpKind:c.kind, cmpId:c.id, cmpEditable:c.editable, kind:'book', note:'', missing:true});
     });
     return {mode:'book', base:curYm, prev, asof, rows};
   }
@@ -9543,24 +9543,36 @@ async function renderBalance(){
   const isBook=view.mode==='book';
   const q=s=>String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;');
   const inputStyle='width:130px;text-align:right;border:1px solid #ddd;border-radius:4px;padding:4px 6px';
-  function amountCell(r){
-    if(r.kind==='carry' || r.kind==='manual')
-      return `<input type="number" value="${r.amount}" style="${inputStyle}" title="고치면 이 달부터 이 금액으로 이어져요"
-        onchange="bsSetAccount('${q(r.section)}','${q(r.group)}','${q(r.name)}',this.value,'${r.kind==='manual'&&r.editable?r.id:''}')">`;
-    return `<span style="font-variant-numeric:tabular-nums;font-weight:600">${fmtW(r.amount)}</span>`;
+  // 받은 달·안 받은 달 모두 같은 열: 계정과목 | 회계사무소 | ERP | 차이 | 비고
+  //  회계사무소 = 올린 장부 금액(안 받은 달은 -), ERP = 자동 계산·수기 값(여기서 고친다)
+  const erpOf=r=>isBook
+    ? {amount:r.cmp, kind:r.cmpKind, id:r.cmpId, editable:r.cmpEditable}
+    : {amount:r.amount, kind:r.kind, id:r.id, editable:r.editable};
+  const numStyle='font-variant-numeric:tabular-nums';
+  function bookCell(r){
+    if(!isBook) return `<td class="r" style="color:#cbd5e1">-</td>`;
+    return `<td class="r" style="${numStyle};font-weight:600">${fmtW(r.amount)}</td>`;
   }
-  function cmpCells(r){
-    if(!isBook) return '';
-    if(r.cmp==null) return `<td class="r" style="color:#cbd5e1">-</td><td class="r" style="color:#cbd5e1">-</td>`;
-    const d=Math.round(r.amount-r.cmp);
-    return `<td class="r" style="font-variant-numeric:tabular-nums;color:#475569">${fmtW(r.cmp)}</td>
-      <td class="r" style="font-variant-numeric:tabular-nums;font-weight:600;color:${d===0?'#16a34a':'#dc2626'}">${d===0?'일치':(d>0?'+':'')+fmtW(d)}</td>`;
+  function erpCell(r){
+    const e=erpOf(r);
+    if(e.amount==null) return `<td class="r" style="color:#cbd5e1">-</td>`;
+    if(e.kind==='carry' || e.kind==='manual')
+      return `<td class="r" style="padding:4px 8px"><input type="number" value="${e.amount}" style="${inputStyle}" title="고치면 이 달부터 이 금액으로 이어져요"
+        onchange="bsSetAccount('${q(r.section)}','${q(r.group)}','${q(r.name)}',this.value,'${e.kind==='manual'&&e.editable?e.id:''}')"></td>`;
+    return `<td class="r" style="${numStyle};${isBook?'color:#475569':'font-weight:600'}">${fmtW(e.amount)}</td>`;
+  }
+  function diffCell(r){
+    const e=erpOf(r);
+    if(!isBook || e.amount==null) return `<td class="r" style="color:#cbd5e1">-</td>`;
+    const d=Math.round(r.amount-e.amount);
+    return `<td class="r" style="${numStyle};font-weight:600;color:${d===0?'#16a34a':'#dc2626'}">${d===0?'일치':(d>0?'+':'')+fmtW(d)}</td>`;
   }
   function delCell(r){
-    if(r.kind==='manual' && r.editable) return `<button class="del-btn" title="이 달 수기 입력 취소" onclick="bsDelManual('${r.id}')">↺</button>`;
+    const e=erpOf(r);
+    if(e.kind==='manual' && e.editable) return `<button class="del-btn" title="이 달 수기 입력 취소" onclick="bsDelManual('${e.id}')">↺</button>`;
     return '';
   }
-  const cols=isBook?6:4;
+  const cols=6;
   function sectionBox(section,label){
     const rows=bySection(section);
     const sub=rows.reduce((s,i)=>s+(+i.amount||0),0);
@@ -9571,24 +9583,24 @@ async function renderBalance(){
       if(r.group && r.group!==lastGroup && r.group!==plain) head=`<tr><td colspan="${cols}" style="padding:6px 12px 2px;font-size:11px;font-weight:700;color:#94a3b8">${escHtml(r.group)}</td></tr>`;
       if(r.group) lastGroup=r.group;
       return head+`<tr>
-        <td>${BADGE[r.kind]||''}${escHtml(r.name)}</td>
-        <td class="r" style="padding:4px 8px">${amountCell(r)}</td>
-        ${cmpCells(r)}
+        <td>${BADGE[erpOf(r).kind]||''}${escHtml(r.name)}</td>
+        ${bookCell(r)}
+        ${erpCell(r)}
+        ${diffCell(r)}
         <td style="padding:4px 8px"><input value="${escHtml(r.memo||'')}" placeholder="" style="width:100%;border:1px solid #e5e7eb;border-radius:4px;padding:4px 6px;font-size:12px"
           onchange="bsSaveMemo('${q(r.section)}','${q(r.name)}',this.value,'${r.memoId||''}')"></td>
         <td style="text-align:center">${delCell(r)}</td>
       </tr>`;
     }).join('');
-    const add=isBook?'':`<div style="padding:8px 12px;display:flex;gap:8px;flex-wrap:wrap;border-top:1px solid #eee">
+    const add=`<div style="padding:8px 12px;display:flex;gap:8px;flex-wrap:wrap;border-top:1px solid #eee">
         <input id="bs-new-name-${section}" placeholder="새 계정과목" style="width:160px">
         <input type="number" id="bs-new-amt-${section}" placeholder="금액" style="width:130px">
         <button class="btn" onclick="bsAddAccount('${section}')">+ 계정 추가</button>
       </div>`;
-    if(!rows.length && isBook) return '';
     return `<div class="section-box" style="margin-bottom:14px">
       <div class="section-title"><span>${label}</span><span style="font-size:13px;color:#666;font-weight:600">소계 ${fmtW(sub)}</span></div>
       <table class="data-tbl">
-        <thead><tr><th>계정과목</th><th class="r" style="width:150px">금액</th>${isBook?`<th class="r" style="width:130px">ERP</th><th class="r" style="width:120px">차이</th>`:''}<th>비고</th><th style="width:36px"></th></tr></thead>
+        <thead><tr><th>계정과목</th><th class="r" style="width:140px">회계사무소</th><th class="r" style="width:150px">ERP</th><th class="r" style="width:120px">차이</th><th>비고</th><th style="width:36px"></th></tr></thead>
         <tbody>${body||`<tr><td colspan="${cols}" style="text-align:center;color:#bbb;padding:1rem">항목이 없어요</td></tr>`}</tbody>
       </table>${add}
     </div>`;
