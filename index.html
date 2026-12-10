@@ -9278,7 +9278,7 @@ async function applyTxToPL(){
 //  - 자동: 외상매출금·외상매입금·선급금·선수금(그달 말일, 이번 달은 오늘 기준 ERP 잔액),
 //          상품(손익계산서에 그달 기말재고가 있으면), 미처분이익잉여금(장부 + 그 뒤 ERP 세전이익)
 //  - 나머지: 직전 달 값을 이어 받고, 고치면 그달부터 이어진다(수기)
-// 장부를 올린 달은 장부 숫자 옆에 '올리기 전 값'(자동·수기로 채운 값)과 차이를 보여 맞춰 본다.
+// 장부를 올린 달은 장부 숫자 옆에 'ERP' 열(그 달 자동·수기로 채운 값)과 차이를 보여 맞춰 본다.
 // 저장: balance_sheet_items의 note로 구분한다.
 //   장부: '장부|순번|구분|기준일[|당기=당기순이익]'   수기: '수기|구분'
 //   그 밖의 줄(예전 직접 입력)은 DB에 남기고 쓰지 않는다.
@@ -9503,8 +9503,8 @@ async function renderBalance(){
   let info;
   if(view.mode==='book'){
     info=box('#f0fdf4','#bbf7d0','#166534',`회계사무소 재무상태표 <strong>${view.asof}</strong> 현재 (확정). ${view.prev
-      ?`'올리기 전' 열은 장부를 올리기 전 이 달에 자동·수기로 채워져 있던 값이에요. 차이를 보고 맞춰 보세요.`
-      :`'올리기 전' 열은 비교할 이전 장부가 없어 ERP 자동 계정만 보여요.`}`);
+      ?`'ERP' 열은 이 달을 ERP 자동 계산과 수기 입력으로 채운 값이에요. 차이를 보고 맞춰 보세요.`
+      :`'ERP' 열은 비교할 이전 장부가 없어 자동 계산 계정만 보여요.`}`);
   }else{
     info=box('#f8fafc','#e2e8f0','#475569',`직전 장부 <strong>${view.asof}</strong>에서 이어 와요.
       <span style="color:#3730a3;font-weight:700">자동</span>: 외상매출금·외상매입금·선급금·선수금(${asofE.today}${asofE.isToday?' 오늘':' 말일'} 기준 ERP 잔액)${erp['상품']!=null?', 상품(손익계산서 기말재고)':''}, 미처분이익잉여금(장부 + 그 뒤 ERP 세전이익).
@@ -9559,7 +9559,7 @@ async function renderBalance(){
     return `<div class="section-box" style="margin-bottom:14px">
       <div class="section-title"><span>${label}</span><span style="font-size:13px;color:#666;font-weight:600">소계 ${fmtW(sub)}</span></div>
       <table class="data-tbl">
-        <thead><tr><th>계정과목</th><th class="r" style="width:150px">금액</th>${isBook?`<th class="r" style="width:130px">${view.prev?'올리기 전':'ERP'}</th><th class="r" style="width:120px">차이</th>`:''}<th>비고</th><th style="width:36px"></th></tr></thead>
+        <thead><tr><th>계정과목</th><th class="r" style="width:150px">금액</th>${isBook?`<th class="r" style="width:130px">ERP</th><th class="r" style="width:120px">차이</th>`:''}<th>비고</th><th style="width:36px"></th></tr></thead>
         <tbody>${body||`<tr><td colspan="${cols}" style="text-align:center;color:#bbb;padding:1rem">항목이 없어요</td></tr>`}</tbody>
       </table>${add}
     </div>`;
