@@ -6589,6 +6589,8 @@ function openAdvanceBalances(asof){
     if(!p.tradeMo || p.tradeMo>todayMo) return false;
     const paid=cashPaidDate(kind, p.name, p.tradeMo, p.dueDate||'');
     if(paid) return paid>today;
+    // 지난 달 말 기준: 예정일 당일에 오간 것으로 본다 (오늘 기준일 때만 오늘 예정분을 미결제로 남긴다)
+    if(!useConfirm) return p.dueDate ? p.dueDate>today : (!!p.dueMo && p.dueMo>todayMo);
     return isOpenBalancePart(p, today, todayMo) && !isCashConfirmed(kind, p.name, p.tradeMo, p.dueDate||'');
   };
   const sales=buildSalesParts();
