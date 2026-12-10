@@ -912,6 +912,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
         <input type="file" accept=".xls,.xlsx" style="display:none" onchange="handleBookBalanceFile(event)">
       </label>
     </div>
+    <div id="bs-upload-panel"></div>
     <div class="metrics" id="bs-metrics"></div>
 
     <div id="bs-sections"></div>
@@ -9637,7 +9638,7 @@ async function bsSetAccount(section,group,name,value,id){
   const row={month:curYm, section, name, amount, note:`수기|${group||''}`};
   if(id) row.id=id;
   const {error}=await sb.from('balance_sheet_items').upsert(row);
-  if(error){ console.error(error); showSyncStatus('저장 실패', true); alert('저장하지 못했어요: '+error.message); }
+  if(error){ console.error(error); showSyncStatus('저장 실패', true); bsNotice('저장하지 못했어요: '+escHtml(error.message), 'err'); }
   else showSyncStatus('저장됨');
   balanceData=await loadBalanceFromDb();
   renderBalance();
@@ -9645,7 +9646,7 @@ async function bsSetAccount(section,group,name,value,id){
 async function bsAddAccount(section){
   const name=document.getElementById(`bs-new-name-${section}`).value.trim();
   const amount=document.getElementById(`bs-new-amt-${section}`).value;
-  if(!name){ alert('계정과목을 입력해 주세요'); return; }
+  if(!name){ bsNotice('새 계정과목 이름을 입력해 주세요.', 'err'); return; }
   await bsSetAccount(section,'',name,amount,'');
 }
 async function bsDelManual(id){
@@ -9660,7 +9661,17 @@ function bsBookInsertRows(p){
   return p.items.map((it,i)=>({month:p.month, section:it.section, name:it.name, amount:it.amount,
     note:`장부|${i}|${it.group}|${p.asof}`+(bsNorm(it.name)===BS_BOOK_RE && p.current!=null?`|당기=${p.current}`:'')}));
 }
-/** 재무상태표(.xls) 업로드: 당기는 그 달 장부로 저장(있으면 바꿈), 전기는 아직 없는 달이면 함께 저장 */
+/** 화면 안 안내·확인 칸 (내장 브라우저 등에서는 alert·confirm 창이 막혀 쓰지 않는다) */
+function bsNotice(html, tone){
+  const el=document.getElementById('bs-upload-panel');
+  if(!el) return;
+  if(!html){ el.innerHTML=''; return; }
+  const c=tone==='err'?['#fef2f2','#fecaca','#991b1b']:tone==='ok'?['#f0fdf4','#bbf7d0','#166534']:['#eff6ff','#bfdbfe','#1e3a8a'];
+  el.innerHTML=`<div style="margin:0 0 12px;padding:12px 14px;background:${c[0]};border:1px solid ${c[1]};border-radius:8px;font-size:13px;color:${c[2]};line-height:1.7">${html}</div>`;
+}
+let _bsPendingUpload=null;
+/** 재무상태표(.xls) 업로드: 읽은 내용을 화면에 보여 주고 [저장]을 누르면 저장한다.
+ *  당기는 그 달 장부로 저장(있으면 바꿈), 전기는 아직 없는 달이면 함께 저장 */
 async function handleBookBalanceFile(event){
   const file=event.target.files[0];
   event.target.value='';
@@ -9673,27 +9684,42 @@ async function handleBookBalanceFile(event){
     cur=parseBookBalanceSheet(rows,0);
     try{ prev=parseBookBalanceSheet(rows,1); }catch(_){ prev=null; }
   }catch(e){
-    alert('파일을 읽지 못했어요: '+(e.message||e)+'\n회계사무소에서 받은 "재무상태표" 엑셀인지 확인해 주세요.');
+    _bsPendingUpload=null;
+    bsNotice(`<strong>파일을 읽지 못했어요.</strong> ${escHtml(e.message||String(e))}<br>회계사무소에서 받은 "재무상태표" 엑셀인지 확인해 주세요.`, 'err');
     return;
   }
-  if(!cur.items.length){ alert('계정을 하나도 찾지 못했어요.'); return; }
+  if(!cur.items.length){ bsNotice('계정을 하나도 찾지 못했어요.', 'err'); return; }
   const books=bsBookMonths(balanceData);
-  const savePrev=prev && prev.items.length && prev.ok && prev.month!==cur.month && !books.includes(prev.month);
-  const check=p=>p.ok?'장부 합계와 일치':`⚠ 합계 불일치 (자산 ${fmt(p.assetSum)} / 장부 ${fmt(p.totals.asset)})`;
+  const savePrev=!!(prev && prev.items.length && prev.ok && prev.month!==cur.month && !books.includes(prev.month));
   const old=(balanceData[cur.month]||[]).filter(bsIsBook);
-  if(!confirm(`${cur.asof} 현재 재무상태표\n계정 ${cur.items.length}개 · 자산총계 ${fmt(cur.assetSum)}원 · ${check(cur)}`
-    +(old.length?`\n(이미 올린 ${cur.month} 장부는 새 파일로 바꿔요)`:'')
-    +(savePrev?`\n\n전기 ${prev.asof} 숫자도 함께 저장해요 (그 다음 달부터 이어 보기용).`:'')
-    +`\n\n저장할까요?`)) return;
+  _bsPendingUpload={cur, prev, savePrev, old};
+  const check=p=>p.ok?'장부 합계와 일치':`⚠ 합계 불일치 (자산 ${fmt(p.assetSum)} / 장부 ${fmt(p.totals.asset)})`;
+  bsNotice(`<strong>${escHtml(file.name)}</strong><br>
+    ${cur.asof} 현재 재무상태표 · 계정 ${cur.items.length}개 · 자산총계 ${fmt(cur.assetSum)}원 · ${check(cur)}
+    ${old.length?`<br>이미 올린 ${cur.month} 장부는 이 파일로 바꿔요.`:''}
+    ${savePrev?`<br>전기 ${prev.asof} 숫자도 함께 저장해요 (그 다음 달부터 이어 보기용).`:''}
+    <div style="margin-top:8px;display:flex;gap:8px">
+      <button class="btn btn-save" onclick="bsConfirmUpload()">저장</button>
+      <button class="btn" onclick="bsCancelUpload()">취소</button>
+    </div>`);
+}
+function bsCancelUpload(){ _bsPendingUpload=null; bsNotice(''); }
+async function bsConfirmUpload(){
+  const pend=_bsPendingUpload;
+  if(!pend) return;
+  _bsPendingUpload=null;
+  const {cur, prev, savePrev, old}=pend;
+  bsNotice('저장 중이에요…');
   showSyncStatus('저장 중...');
   if(old.length){
     const {error}=await sb.from('balance_sheet_items').delete().in('id', old.map(i=>i.id));
-    if(error){ console.error(error); showSyncStatus('저장 실패', true); alert('기존 장부를 바꾸지 못했어요: '+error.message); return; }
+    if(error){ console.error(error); showSyncStatus('저장 실패', true); bsNotice('기존 장부를 바꾸지 못했어요: '+escHtml(error.message), 'err'); return; }
   }
   const rows=[...bsBookInsertRows(cur), ...(savePrev?bsBookInsertRows(prev):[])];
   const {error}=await sb.from('balance_sheet_items').insert(rows);
-  if(error){ console.error(error); showSyncStatus('저장 실패', true); alert('저장하지 못했어요: '+error.message); }
-  else showSyncStatus('저장됨');
+  if(error){ console.error(error); showSyncStatus('저장 실패', true); bsNotice('저장하지 못했어요: '+escHtml(error.message), 'err'); return; }
+  showSyncStatus('저장됨');
+  bsNotice(`${cur.asof} 재무상태표를 저장했어요.${savePrev?` (전기 ${prev.asof}도 함께)`:''}`, 'ok');
   balanceData=await loadBalanceFromDb();
   const sel=document.getElementById('bs-month');
   sel.innerHTML=`<option value="${cur.month}" selected>${cur.month}</option>`;
