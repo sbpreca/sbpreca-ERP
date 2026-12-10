@@ -9420,23 +9420,22 @@ function bsCarryRows(curYm, base, data, erp, earnOf){
   for(let k=bsNextMonth(base); k<=curYm; k=bsNextMonth(k)) earn+=earnOf(k)||0;
   earn=Math.round(earn);
   const rows=[]; const seen=new Set();
-  const manualRow=(r, ov)=>({...r, id:ov.id, amount:+ov.amount||0, kind:'manual', editable:ov.month===curYm,
-    note:ov.month===curYm?'이번 달 수기':`${ov.month} 수기값 이어옴`});
+  const manualRow=(r, ov)=>({...r, id:ov.id, amount:+ov.amount||0, kind:'manual', editable:ov.month===curYm, note:''});
   book.forEach(it=>{
     const nm=bsNorm(it.name), key=BS_BOOK_FLOW[nm];
     seen.add(nm);
     const r={section:it.section, group:it.meta.group, name:it.name, amount:+it.amount||0};
-    if(key && erp[key]!=null){ rows.push({...r, amount:erp[key], kind:'auto', note:'ERP 자동'}); return; }
-    if(nm===BS_BOOK_RE){ rows.push({...r, amount:r.amount+earn, kind:'auto', note:`장부 ${fmtW(r.amount)} + ERP 세전이익 ${fmtW(earn)}`}); return; }
+    if(key && erp[key]!=null){ rows.push({...r, amount:erp[key], kind:'auto', note:''}); return; }
+    if(nm===BS_BOOK_RE){ rows.push({...r, amount:r.amount+earn, kind:'auto', note:''}); return; }
     const ov=latest.get(nm);
     if(ov){ rows.push(manualRow(r, ov)); return; }
-    rows.push({...r, kind:'carry', note:`장부 ${asof} 이어옴`});
+    rows.push({...r, kind:'carry', note:''});
   });
   Object.entries(BS_BOOK_FLOW).forEach(([nm,key])=>{
     if(seen.has(nm) || !erp[key]) return;
     seen.add(nm);
     const section=(key==='외상매입금'||key==='선수금')?'유동부채':'유동자산';
-    rows.push({section, group:'', name:nm, amount:erp[key], kind:'auto', note:'ERP 자동'});
+    rows.push({section, group:'', name:nm, amount:erp[key], kind:'auto', note:''});
   });
   latest.forEach((ov,nm)=>{
     if(seen.has(nm)) return;
@@ -9461,13 +9460,12 @@ function bsView(curYm, data, erp, earnOf){
       const c=cmp.get(nm);
       if(c) r.cmp=c.amount;
       else if(!before && BS_BOOK_FLOW[nm] && erp[BS_BOOK_FLOW[nm]]!=null) r.cmp=erp[BS_BOOK_FLOW[nm]];
-      if(c && c.kind!=='carry') r.note=c.kind==='auto'?'ERP 자동과 비교':'수기 입력과 비교';
       return r;
     });
     (before||[]).forEach(c=>{
       const nm=bsNorm(c.name);
       if(seen.has(nm) || !c.amount) return;
-      rows.push({section:c.section, group:c.group, name:c.name, amount:0, cmp:c.amount, kind:'book', note:'장부에 없는 계정'});
+      rows.push({section:c.section, group:c.group, name:c.name, amount:0, cmp:c.amount, kind:'book', note:'', missing:true});
     });
     return {mode:'book', base:curYm, prev, asof, rows};
   }
@@ -9523,6 +9521,10 @@ async function renderBalance(){
   try{ erp=bsErpFigures(curYm); }catch(e){ console.error('ERP 잔액 계산 실패', e); }
   const view=bsView(curYm, balanceData, erp, bsEarnOf);
   const items=view.rows;
+  // 직접 적는 비고: 그 달·계정마다 따로 저장 (note='비고|내용', 금액 0 줄)
+  const memos=new Map((balanceData[curYm]||[]).filter(it=>String(it.note||'').startsWith('비고|'))
+    .map(it=>[bsNorm(it.name), {id:it.id, text:String(it.note).slice(3)}]));
+  items.forEach(r=>{ const m=memos.get(bsNorm(r.name)); r.memo=m?m.text:''; r.memoId=m?m.id:''; });
   const bySection=sec=>items.filter(i=>i.section===sec);
   const sumSec=sec=>bySection(sec).reduce((s,i)=>s+(+i.amount||0),0);
   const totalAsset=sumSec('유동자산')+sumSec('비유동자산');
@@ -9569,7 +9571,7 @@ async function renderBalance(){
     if(r.kind==='manual' && r.editable) return `<button class="del-btn" title="이 달 수기 입력 취소" onclick="bsDelManual('${r.id}')">↺</button>`;
     return '';
   }
-  const cols=isBook?6:5;
+  const cols=isBook?6:4;
   function sectionBox(section,label){
     const rows=bySection(section);
     const sub=rows.reduce((s,i)=>s+(+i.amount||0),0);
@@ -9583,7 +9585,8 @@ async function renderBalance(){
         <td>${BADGE[r.kind]||''}${escHtml(r.name)}</td>
         <td class="r" style="padding:4px 8px">${amountCell(r)}</td>
         ${cmpCells(r)}
-        <td style="font-size:12px;color:#64748b">${escHtml(r.note||'')}</td>
+        <td style="padding:4px 8px"><input value="${escHtml(r.memo||'')}" placeholder="" style="width:100%;border:1px solid #e5e7eb;border-radius:4px;padding:4px 6px;font-size:12px"
+          onchange="bsSaveMemo('${q(r.section)}','${q(r.name)}',this.value,'${r.memoId||''}')"></td>
         <td style="text-align:center">${delCell(r)}</td>
       </tr>`;
     }).join('');
@@ -9648,6 +9651,22 @@ async function bsAddAccount(section){
   const amount=document.getElementById(`bs-new-amt-${section}`).value;
   if(!name){ bsNotice('새 계정과목 이름을 입력해 주세요.', 'err'); return; }
   await bsSetAccount(section,'',name,amount,'');
+}
+async function bsSaveMemo(section,name,text,id){
+  const curYm=document.getElementById('bs-month').value;
+  const t=String(text||'').trim();
+  showSyncStatus('저장 중...');
+  let error;
+  if(!t){ if(id) ({error}=await sb.from('balance_sheet_items').delete().eq('id', id)); }
+  else{
+    const row={month:curYm, section, name, amount:0, note:'비고|'+t};
+    if(id) row.id=id;
+    ({error}=await sb.from('balance_sheet_items').upsert(row));
+  }
+  if(error){ console.error(error); showSyncStatus('저장 실패', true); bsNotice('비고를 저장하지 못했어요: '+escHtml(error.message), 'err'); return; }
+  showSyncStatus('저장됨');
+  balanceData=await loadBalanceFromDb();
+  renderBalance();
 }
 async function bsDelManual(id){
   showSyncStatus('삭제 중...');
@@ -10029,7 +10048,7 @@ async function printBalanceReport(){
   await renderBalance();
   if(!_balanceCache) return;
   const {curYm,totalAsset,totalLiab,totalEquity,diff,asof}=_balanceCache;
-  const items=_balanceCache.items.filter(r=>r.note!=='장부에 없는 계정').map(r=>({...r, note:''}));
+  const items=_balanceCache.items.filter(r=>!r.missing).map(r=>({...r, note:r.memo||''}));
   const today=new Date().toISOString().slice(0,10).replace(/-/g,'.');
   const bySection=sec=>items.filter(i=>i.section===sec);
   const sumSec=sec=>bySection(sec).reduce((s,i)=>s+(+i.amount||0),0);
