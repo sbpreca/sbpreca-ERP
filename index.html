@@ -6260,6 +6260,35 @@ function linkedAdvanceLeftCash(s, usage, todayMo){
   const left=sup-used;
   return left>0 ? linkedUsageCash(s, left) : 0;
 }
+/** 발주 안에서 이 업체 품목 (양수=매출처, 음수=매입처) */
+function splitPartyItems(o, company, sell){
+  const co=String(company||'').trim();
+  if(!co) return [];
+  return (o.items||[]).filter(i=>sell
+    ? (+i.samt>0 && partyMatch(co, sellerCompany(i.seller)||''))
+    : (+i.bamt>0 && i.buyer && partyMatch(co, i.buyer)));
+}
+/** 이 업체 품목 중 아직 납품 안 된 게 있는 발주 = 선수금·선급금을 쓸 후보 */
+function splitOpenOrders(company, amount){
+  const sell=(+amount||0)>0;
+  return orders.filter(o=>{
+    const its=splitPartyItems(o, company, sell);
+    return its.length && its.some(i=>!isDeliveredItem(i));
+  });
+}
+/** 자동 연결할 발주: 진행 중인 발주가 딱 하나면 그 번호, 아니면 '' */
+function splitAutoOrderNo(company, amount){
+  const c=splitOpenOrders(company, amount);
+  return c.length===1 ? c[0].no : '';
+}
+/** 분할 입출금 [적용 발주] 칸 아래 안내: 연결 안 된 건에 진행 중 발주가 있으면 알려 준다 */
+function splitLinkHintHtml(s){
+  if(splitOrderNo(s)) return '';
+  const c=splitOpenOrders(s.company, s.amount);
+  if(c.length>=2) return `<div style="font-size:10px;color:#b45309;margin-top:2px">⚠️ 발주 선택 필요 (진행 중 ${c.length}건)</div>`;
+  if(c.length===1) return `<button class="btn" style="font-size:10px;padding:1px 6px;margin-top:2px;color:#1d4ed8;border-color:#bfdbfe" title="진행 중인 발주가 이것 하나예요" onclick="saveSplitField('${escHtml(String(s.id))}','order_no','${escHtml(c[0].no).replace(/'/g,'&#39;')}')">${escHtml(c[0].no)} 연결</button>`;
+  return '';
+}
 /** 분할 입출금 [적용 발주] 칸 후보: 그 업체 품목이 있는 발주, 최근 순 */
 function splitOrderOptionsHtml(company, amount, selected){
   const sell=(+amount||0)>0;
@@ -6285,7 +6314,9 @@ function splitOrderOptionsHtml(company, amount, selected){
 function refreshNewSplitOrderOptions(){
   const el=document.getElementById('sp-new-order');
   if(!el) return;
-  el.innerHTML=splitOrderOptionsHtml(document.getElementById('sp-new-company').value, document.getElementById('sp-new-amt').value, el.value);
+  const company=document.getElementById('sp-new-company').value, amount=document.getElementById('sp-new-amt').value;
+  // 진행 중인 발주가 하나뿐이면 미리 골라 둔다
+  el.innerHTML=splitOrderOptionsHtml(company, amount, el.value || splitAutoOrderNo(company, amount));
 }
 const SPLIT_ORDER_NO_MIGRATION='supabase/migrations/20261210_split_payments_order_no.sql';
 function isMissingOrderNoColumn(error){
@@ -7462,7 +7493,7 @@ function renderAdvancePayments(){
               onchange="saveSplitField('${s.id}','due_date',this.value)"></td>
             <td><input type="month" data-split-id="${s.id}" data-field="tax_date" value="${taxMonth}" style="width:100%;min-width:118px;font-size:11px;border:1px solid #eee;padding:3px;border-radius:4px"
               onchange="saveSplitField('${s.id}','tax_date',this.value)"></td>
-            <td><select style="width:100%;font-size:11px;border:1px solid #eee;padding:3px;border-radius:4px" onchange="saveSplitField('${s.id}','order_no',this.value)">${splitOrderOptionsHtml(s.company, s.amount, s.order_no)}</select></td>
+            <td><select style="width:100%;font-size:11px;border:1px solid #eee;padding:3px;border-radius:4px" onchange="saveSplitField('${s.id}','order_no',this.value)">${splitOrderOptionsHtml(s.company, s.amount, s.order_no)}</select>${splitLinkHintHtml(s)}</td>
             <td><input value="${s.note||''}" style="width:100%;font-size:11px;border:1px solid #eee;padding:3px;border-radius:4px"
               onchange="saveSplitField('${s.id}','note',this.value)"></td>
             <td style="text-align:center"><input type="checkbox" ${s.settled?'checked':''} title="완료"
@@ -7531,10 +7562,17 @@ async function addSplitPayment(){
   const note = document.getElementById('sp-new-note').value.trim();
   if(!company||!amount){ alert('업체명과 금액을 입력해주세요'); return; }
   const is_vat_included = document.getElementById('sp-new-vat').checked;
-  const order_no = (document.getElementById('sp-new-order')||{}).value||'';
+  // 직접 고르지 않았으면, 그 업체에 진행 중인 발주가 하나뿐일 때 자동으로 연결한다
+  const picked = (document.getElementById('sp-new-order')||{}).value||'';
+  const order_no = picked || splitAutoOrderNo(company, amount);
   const row={company,amount,due_date,tax_date,note,settled:false,is_vat_included};
   if(order_no) row.order_no=order_no;
-  const {data,error} = await sb.from('split_payments').insert(row).select();
+  let {data,error} = await sb.from('split_payments').insert(row).select();
+  if(error && isMissingOrderNoColumn(error) && !picked){
+    // 칸이 아직 없으면 자동 연결만 빼고 저장
+    delete row.order_no;
+    ({data,error} = await sb.from('split_payments').insert(row).select());
+  }
   if(error){
     console.error(error);
     if(isMissingOrderNoColumn(error)) alert(`적용 발주를 저장할 칸이 아직 데이터베이스에 없어요.\nSupabase SQL Editor에서 ${SPLIT_ORDER_NO_MIGRATION} 을 먼저 실행해 주세요.`);
@@ -7549,7 +7587,7 @@ async function addSplitPayment(){
   document.getElementById('sp-new-note').value='';
   document.getElementById('sp-new-vat').checked=false;
   // 연결 발주가 있으면 마감 세액도 바뀐다
-  if(order_no) renderClosing(); else renderAdvancePayments();
+  if(data[0] && data[0].order_no) renderClosing(); else renderAdvancePayments();
 }
 
 async function saveSplitField(id, field, value){
