@@ -9463,19 +9463,35 @@ async function renderBalance(){
       </table>
     </div>`;
   }
+  // 자산·부채·자본은 접어 두고, 연간현황처럼 화살표를 누르면 내역을 펼친다
+  const fold=(key,total,inner)=>{
+    const open=bsOpenGroups.has(key);
+    return `<div style="margin-bottom:10px">
+      <div onclick="toggleBalanceGroup('${key}')" style="display:flex;align-items:center;gap:8px;padding:12px 14px;background:#fafafa;border:1px solid #e5e7eb;border-radius:8px;cursor:pointer;user-select:none">
+        <span id="bs-arrow-${key}" style="display:inline-block;width:12px;font-size:11px;color:#64748b">${open?'▾':'▸'}</span>
+        <strong style="font-size:14px">${key}</strong>
+        <span style="margin-left:auto;font-weight:700;font-variant-numeric:tabular-nums">${fmtW(total)}</span>
+      </div>
+      <div id="bs-body-${key}" style="display:${open?'block':'none'};padding-top:10px">${inner}</div>
+    </div>`;
+  };
   secEl.innerHTML=info+
-    `<h3 style="font-size:14px;margin:4px 0 10px">자산</h3>`+
-    sectionBox('유동자산','1. 유동자산')+
-    sectionBox('비유동자산','2. 비유동자산')+
-    `<h3 style="font-size:14px;margin:20px 0 10px">부채</h3>`+
-    sectionBox('유동부채','1. 유동부채')+
-    sectionBox('비유동부채','2. 비유동부채')+
-    `<h3 style="font-size:14px;margin:20px 0 10px">자본</h3>`+
-    sectionBox('자본','자본');
+    fold('자산', totalAsset, sectionBox('유동자산','1. 유동자산')+sectionBox('비유동자산','2. 비유동자산'))+
+    fold('부채', totalLiab, sectionBox('유동부채','1. 유동부채')+sectionBox('비유동부채','2. 비유동부채'))+
+    fold('자본', totalEquity, sectionBox('자본','자본'));
 
   _balanceCache={curYm,items,totalAsset,totalLiab,totalEquity,diff,asof:view.asof};
 }
 let _balanceCache=null;
+const bsOpenGroups=new Set(); // 펼쳐 둔 자산·부채·자본 (탭을 다시 그려도 유지)
+function toggleBalanceGroup(key){
+  const body=document.getElementById('bs-body-'+key), arrow=document.getElementById('bs-arrow-'+key);
+  if(!body) return;
+  const open=body.style.display==='none';
+  body.style.display=open?'block':'none';
+  if(arrow) arrow.textContent=open?'▾':'▸';
+  if(open) bsOpenGroups.add(key); else bsOpenGroups.delete(key);
+}
 
 /** 재무상태표(.xls) 업로드: 그 달 장부 줄을 새 파일 내용으로 바꾼다 */
 async function handleBookBalanceFile(event){
