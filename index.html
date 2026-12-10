@@ -9537,18 +9537,7 @@ async function renderBalance(){
     <div class="metric"><div class="metric-lbl">부채총계</div><div class="metric-val">${fmtW(totalLiab)}</div></div>
     <div class="metric"><div class="metric-lbl">자본총계</div><div class="metric-val">${fmtW(totalEquity)}</div></div>
     <div class="metric"><div class="metric-lbl">차대변 차액</div><div class="metric-val ${diff===0?'g':'b'}">${fmtW(diff)}</div></div>`;
-  const box=(bg,bd,fg,html)=>`<p style="margin:0 0 12px;padding:10px 12px;background:${bg};border:1px solid ${bd};border-radius:6px;font-size:12px;color:${fg};line-height:1.6">${html}</p>`;
   const asofE=bsAsofOf(curYm);
-  let info;
-  if(view.mode==='book'){
-    info=box('#f0fdf4','#bbf7d0','#166534',`회계사무소 재무상태표 <strong>${view.asof}</strong> 현재 (확정). ${view.prev
-      ?`'ERP' 열은 이 달을 ERP 자동 계산과 수기 입력으로 채운 값이에요. 차이를 보고 맞춰 보세요.`
-      :`'ERP' 열은 비교할 이전 장부가 없어 자동 계산 계정만 보여요.`}`);
-  }else{
-    info=box('#f8fafc','#e2e8f0','#475569',`직전 장부 <strong>${view.asof}</strong>에서 이어 와요.
-      <span style="color:#3730a3;font-weight:700">자동</span>: 외상매출금·외상매입금·선급금·선수금(${asofE.today}${asofE.isToday?' 오늘':' 말일'} 기준 ERP 잔액)${erp['상품']!=null?', 상품(손익계산서 기말재고)':''}, 미처분이익잉여금(장부 + 그 뒤 ERP 세전이익).
-      나머지는 직전 값을 이어 받아요. 바뀐 계정만 금액을 고치면 그 달부터 이어져요.${diff?' 차대변 차액은 아직 반영하지 않은 예금·부가세 등의 변동이에요.':''}`);
-  }
   const badge=(t,bg,fg)=>`<span style="display:inline-block;font-size:10px;font-weight:700;padding:1px 6px;border-radius:3px;background:${bg};color:${fg};margin-right:6px">${t}</span>`;
   const BADGE={auto:badge('자동','#e0e7ff','#3730a3'), carry:'', manual:badge('수기','#fef3c7','#92400e'), book:''};
   const isBook=view.mode==='book';
@@ -9616,7 +9605,7 @@ async function renderBalance(){
       <div id="bs-body-${key}" style="display:${open?'block':'none'};padding-top:10px">${inner}</div>
     </div>`;
   };
-  secEl.innerHTML=info+
+  secEl.innerHTML=
     fold('자산', totalAsset, sectionBox('유동자산','1. 유동자산')+sectionBox('비유동자산','2. 비유동자산'))+
     fold('부채', totalLiab, sectionBox('유동부채','1. 유동부채')+sectionBox('비유동부채','2. 비유동부채'))+
     fold('자본', totalEquity, sectionBox('자본','자본'));
