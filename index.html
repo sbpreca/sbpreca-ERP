@@ -6153,9 +6153,11 @@ function splitSupplyAmt(s){
   return s.is_vat_included ? Math.round(amt/1.1) : amt;
 }
 /* ── 선수금·선급금 ↔ 발주 연결 ──
- * 선수금(+)·선급금(−)은 받을/줄 때 세금계산서를 먼저 끊고, 납품할 때는 잔금만 끊는다.
+ * 선수금(+)·선급금(−)은 받을/줄 때 세금계산서를 먼저 끊고(부가세도 그달), 그 뒤 납품월마다
+ * 납품액에서 남은 선수금을 앞에서부터 쓴다. 선수금으로 다 덮이는 달은 잔금 청구·계산서가 없다.
  * 매출·매입(손익)은 납품월에 전액이라, 연결한 발주로 세금계산서 기대값을 맞춘다:
- *   세금계산서 발행월 +선수금, 연결 발주가 다 납품된 달 −선수금 */
+ *   세금계산서 발행월 +선수금, 납품월마다 −(그달 쓴 선수금)
+ * 선수금은 그 매출처 품목 전체, 선급금은 그 매입처 품목만 본다. */
 function splitOrderNo(s){ return String((s&&s.order_no)||'').trim(); }
 function splitIsSell(s){ return (+s.amount||0)>0; }
 /** 연결 발주 안에서 이 업체(매출처·매입처) 품목 */
@@ -6171,17 +6173,59 @@ function splitLinkedItems(s){
                 : (+i.bamt>0 && i.buyer && partyMatch(s.company||'', i.buyer));
   });
 }
-/** 선수금·선급금을 빼고 잔금 계산서가 나오는 달: 연결 품목이 모두 납품된 마지막 달. 아직이면 '' */
-function splitAppliedMonth(s){
-  const its=splitLinkedItems(s);
-  if(!its.length || !its.every(isDeliveredItem)) return '';
-  const sell=splitIsSell(s);
-  return its.map(i=>sell?sellMonthOf(i):ym(i.ship)).filter(Boolean).sort().pop()||'';
+/**
+ * 연결한 선수금·선급금이 납품월마다 얼마씩 쓰였는지 (공급가액).
+ * 같은 발주·같은 업체에 여러 건이 연결돼 있으면 발행월이 이른 건부터 함께 쓴다.
+ * 돌려주는 값: Map(split → [{month, used}]) . 남은 금액은 아직 납품 전이라 안 쓰인 몫.
+ */
+function linkedAdvanceUsage(){
+  const groups=new Map();
+  splitPayments.forEach(s=>{
+    if(!splitOrderNo(s) || !(+s.amount)) return;
+    const its=splitLinkedItems(s);
+    const key=splitOrderNo(s)+'|'+(splitIsSell(s)?'sell':'buy')+'|'+normParty(s.company||'');
+    if(!groups.has(key)) groups.set(key, {splits:[], items:its, sell:splitIsSell(s)});
+    groups.get(key).splits.push(s);
+  });
+  const usage=new Map();
+  groups.forEach(g=>{
+    // 납품된 품목의 월별 금액 (매출은 매출월, 매입은 납품월)
+    const byMonth={};
+    g.items.forEach(i=>{
+      if(!isDeliveredItem(i)) return;
+      const mo=g.sell?sellMonthOf(i):ym(i.ship);
+      if(!mo) return;
+      byMonth[mo]=(byMonth[mo]||0)+(+(g.sell?i.samt:i.bamt)||0);
+    });
+    const months=Object.keys(byMonth).sort();
+    const left={...byMonth};
+    g.splits.slice().sort((a,b)=>String(a.tax_date||a.due_date||'').localeCompare(String(b.tax_date||b.due_date||''))||String(a.id).localeCompare(String(b.id)))
+      .forEach(s=>{
+        let remain=splitSupplyAmt(s);
+        const from=(s.tax_date||'').slice(0,7);
+        const list=[];
+        months.forEach(mo=>{
+          if(remain<=0 || (from && mo<from)) return; // 선수금 받기 전 납품분에는 쓰지 않는다
+          const use=Math.min(remain, left[mo]);
+          if(use<=0) return;
+          left[mo]-=use; remain-=use;
+          list.push({month:mo, used:use});
+        });
+        usage.set(s, list);
+      });
+  });
+  return usage;
+}
+/** 이 건이 쓰인 납품월 목록 (분할 입출금 표에서 그달에도 보이게) */
+function splitUsedMonths(s){
+  const u=linkedAdvanceUsage().get(s)||[];
+  return u.map(x=>x.month);
 }
 /** 연결 발주가 있는 선수금·선급금이 그달 세금계산서(공급가액)를 납품액과 다르게 만드는 몫.
  *  화면에 보일 줄로 돌려준다: {type:'sell'|'buy', company, amount(±공급가액), note, split} */
 function linkedAdvanceRows(cm){
   const rows=[];
+  const usage=linkedAdvanceUsage();
   splitPayments.forEach(s=>{
     const no=splitOrderNo(s);
     if(!no || !(+s.amount)) return;
@@ -6189,10 +6233,13 @@ function linkedAdvanceRows(cm){
     const kind=type==='sell'?'선수금':'선급금';
     const sup=splitSupplyAmt(s);
     const taxMo=(s.tax_date||'').slice(0,7);
-    const appMo=splitAppliedMonth(s);
-    if(taxMo===appMo) return; // 같은 달이면 선수금 계산서+잔금 계산서 = 납품액
-    if(taxMo===cm) rows.push({type, company:s.company||'', amount:sup, note:`${kind} 계산서 (발주 ${no} · 납품 전)`, split:s});
-    if(appMo===cm) rows.push({type, company:s.company||'', amount:-sup, note:`${kind} 차감 · 잔금만 계산서 (발주 ${no})`, split:s});
+    const list=usage.get(s)||[];
+    if(taxMo===cm) rows.push({type, company:s.company||'', amount:sup, note:`${kind} 계산서 (발주 ${no})`, split:s});
+    list.filter(x=>x.month===cm).forEach(x=>{
+      const after=sup-list.filter(y=>y.month<=cm).reduce((t,y)=>t+y.used,0);
+      rows.push({type, company:s.company||'', amount:-x.used,
+        note:`${kind} 사용 (발주 ${no}) · 남은 ${kind} ${fmtW(after)}`, split:s});
+    });
   });
   return rows;
 }
@@ -6200,6 +6247,18 @@ function linkedAdvanceInvoiceAdj(cm, side, company){
   return linkedAdvanceRows(cm)
     .filter(r=>r.type===side && (company==null || partyMatch(company, r.company)))
     .reduce((t,r)=>t+r.amount,0);
+}
+/** 공급가액 기준 사용액을 실제 오간 돈(VAT 포함 여부 반영)으로 바꾼다 */
+function linkedUsageCash(s, usedSupply){
+  const sup=splitSupplyAmt(s);
+  return sup ? Math.round(usedSupply*splitCashAmt(s)/sup) : 0;
+}
+/** 오늘까지 납품에 다 쓰이지 않고 남은 연결 선수금·선급금 (현금 기준) */
+function linkedAdvanceLeftCash(s, usage, todayMo){
+  const sup=splitSupplyAmt(s);
+  const used=((usage||linkedAdvanceUsage()).get(s)||[]).filter(x=>x.month<=todayMo).reduce((t,x)=>t+x.used,0);
+  const left=sup-used;
+  return left>0 ? linkedUsageCash(s, left) : 0;
 }
 /** 분할 입출금 [적용 발주] 칸 후보: 그 업체 품목이 있는 발주, 최근 순 */
 function splitOrderOptionsHtml(company, amount, selected){
@@ -6257,7 +6316,19 @@ function buildPurchaseParts(){
 // 선급금은 세금계산서 발행월이 아니라, 비고에 적힌 납품(오성·성화)의 잔액에서 뺀다.
 function allocatePurchaseAdvances(parts){
   const applied=new Map();
-  splitPayments.filter(s=>s.amount<0).forEach(s=>{
+  // 발주에 연결한 선급금: 그 매입처 납품월마다 앞에서부터 쓴 만큼만 그달 지급액에서 뺀다
+  const usage=linkedAdvanceUsage();
+  splitPayments.filter(s=>s.amount<0 && splitOrderNo(s)).forEach(s=>{
+    (usage.get(s)||[]).forEach(u=>{
+      const part=parts.filter(p=>partyMatch(p.name, s.company||'') && p.tradeMo===u.month)
+        .sort((a,b)=>String(a.dueDate).localeCompare(String(b.dueDate)))[0];
+      if(!part) return;
+      part.deduct+=linkedUsageCash(s, u.used);
+      part.deductNotes.push(`${s.note||'선급금'} (발주 ${splitOrderNo(s)})`);
+      if(!applied.has(s.id)) applied.set(s.id, part);
+    });
+  });
+  splitPayments.filter(s=>s.amount<0 && !splitOrderNo(s)).forEach(s=>{
     const who=splitProject(s.note);
     const anchor=(s.due_date||s.tax_date||'').slice(0,7);
     let candidates=parts.filter(p=>partyMatch(p.name, s.company||''));
@@ -6298,9 +6369,19 @@ function priorReceipts(company, tradeMo, dueDate, used){
   const applied=[];
   const held=[];
   used=used||new Set();
+  // 발주에 연결한 선수금: 그 매출처 납품월마다 앞에서부터 쓴 만큼 그달 청구액에서 뺀다
+  const usage=linkedAdvanceUsage();
+  splitPayments.filter(s=>s.amount>0 && splitOrderNo(s) && partyMatch(company, s.company||'')).forEach(s=>{
+    (usage.get(s)||[]).filter(u=>u.month===tradeMo).forEach(u=>{
+      deduct+=linkedUsageCash(s, u.used);
+      if(!applied.includes(s.id)) applied.push(s.id);
+      const n=`${s.note||'선수금'} (발주 ${splitOrderNo(s)})`;
+      if(!notes.includes(n)) notes.push(n);
+    });
+  });
   vatAdjustments.filter(a=>a.type==='sell' && a.year_month===tradeMo && partyMatch(company, a.company||'') && (+a.amount)<0).forEach(a=>{
     const supply=Math.abs(+a.amount||0);
-    const split=splitPayments.find(s=>s.amount>0 && !used.has(s.id) && partyMatch(company, s.company||'') && Math.abs(splitSupplyAmt(s)-supply)<=2);
+    const split=splitPayments.find(s=>s.amount>0 && !splitOrderNo(s) && !used.has(s.id) && partyMatch(company, s.company||'') && Math.abs(splitSupplyAmt(s)-supply)<=2);
     if(split && dueDate && split.due_date && !(split.due_date<dueDate)){
       // 같은 날·이후 입금은 이 줄에서만 보류. 다른 거래월이 가져갈 수 있게 used는 잡지 않음.
       held.push(split.id);
@@ -6315,7 +6396,7 @@ function priorReceipts(company, tradeMo, dueDate, used){
   });
   // 예: 성화전설 9월 매출(11/15 예정) ← 10/15에 받은 1,340,900 (tax_date=9월)
   splitPayments.filter(s=>
-    s.amount>0 && !used.has(s.id) &&
+    s.amount>0 && !splitOrderNo(s) && !used.has(s.id) &&
     partyMatch(company, s.company||'') &&
     (s.tax_date||'').slice(0,7)===tradeMo &&
     dueDate && s.due_date && s.due_date<dueDate
@@ -6427,6 +6508,7 @@ function openAdvanceBalances(){
   names.sort((a,b)=>a.localeCompare(b,'ko'));
   const sameParty=(a,b)=>partyMatch(a,b) || (!!balancePartyKey(a) && balancePartyKey(a)===balancePartyKey(b));
   const blocks=[];
+  const advUsage=linkedAdvanceUsage();
   names.forEach(name=>{
     const payLines=[];
     _purchaseParts.filter(p=>sameParty(p.name, name) && isOpenBalancePart(p, today, todayMo)).forEach(p=>{
@@ -6438,12 +6520,22 @@ function openAdvanceBalances(){
     });
     _buyAdvanceApplied.forEach((part,id)=>{
       const sp=splitPayments.find(s=>s.id===id);
-      if(!sp) return;
+      if(!sp || splitOrderNo(sp)) return; // 발주 연결 건은 아래에서 남은 금액만 본다
       if(!(sameParty(part.name, name) || sameParty(sp.company||'', name))) return;
       if(!part.tradeMo || part.tradeMo<=todayMo) return;
       if(!isCashByToday(sp.due_date||sp.tax_date||'', today, todayMo)) return;
       if(sp.settled || isCashConfirmed('buy', part.name, part.tradeMo, sp.due_date||'')) return;
       payLines.push({tradeMo:part.tradeMo, due:sp.due_date||'', gross:0, advance:Math.abs(+sp.amount||0), net:-Math.abs(+sp.amount||0), note:(sp.note||'선급금')+' · 이후 납품'});
+    });
+    // 발주에 연결한 선급금·선수금: 오늘까지 준/받은 것 중 아직 납품에 안 쓰인 몫은 마이너스 잔액
+    const linkedLine=(sp, label)=>{
+      const left=linkedAdvanceLeftCash(sp, advUsage, todayMo);
+      if(!left) return null;
+      return {tradeMo:(sp.tax_date||'').slice(0,7), due:sp.due_date||'', gross:0, advance:left, net:-left, note:`${sp.note||label} · 발주 ${splitOrderNo(sp)} 이후 납품`};
+    };
+    splitPayments.filter(sp=>sp.amount<0 && splitOrderNo(sp) && sameParty(sp.company||'', name)
+      && isCashByToday(sp.due_date||sp.tax_date||'', today, todayMo)).forEach(sp=>{
+      const l=linkedLine(sp,'선급금'); if(l) payLines.push(l);
     });
     if(payLines.length) blocks.push({name, kind:'pay', lines:payLines, total:0});
 
@@ -6458,10 +6550,14 @@ function openAdvanceBalances(){
     sales.filter(p=>sameParty(p.name, name) && p.tradeMo>todayMo).forEach(p=>{
       (p.appliedIds||[]).forEach(id=>{
         const sp=splitPayments.find(s=>s.id===id);
-        if(!sp) return;
+        if(!sp || splitOrderNo(sp)) return;
         if(!isCashByToday(sp.due_date||sp.tax_date||'', today, todayMo)) return;
         recvLines.push({tradeMo:p.tradeMo, due:sp.due_date||'', gross:0, advance:Math.abs(+sp.amount||0), net:-Math.abs(+sp.amount||0), note:(sp.note||'선수금')+' · 이후 납품'});
       });
+    });
+    splitPayments.filter(sp=>sp.amount>0 && splitOrderNo(sp) && sameParty(sp.company||'', name)
+      && isCashByToday(sp.due_date||sp.tax_date||'', today, todayMo)).forEach(sp=>{
+      const l=linkedLine(sp,'선수금'); if(l) recvLines.push(l);
     });
     if(recvLines.length) blocks.push({name, kind:'recv', lines:recvLines, total:0});
   });
@@ -7352,7 +7448,7 @@ function renderAdvancePayments(){
       if(!cm) return true;
       const dueMo = s.due_date ? s.due_date.slice(0,7) : null;
       const taxMo = s.tax_date ? s.tax_date.slice(0,7) : null;
-      return dueMo===cm || taxMo===cm || (!s.settled && !dueMo) || (splitOrderNo(s) && splitAppliedMonth(s)===cm);
+      return dueMo===cm || taxMo===cm || (!s.settled && !dueMo) || (splitOrderNo(s) && splitUsedMonths(s).includes(cm));
     });
     splitEl.innerHTML = visibleSplits.length
       ? visibleSplits.map(s=>{
