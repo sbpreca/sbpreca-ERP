@@ -9542,48 +9542,6 @@ function bsTrialOf(data, month){
   const total=list.find(r=>r.level==='total')||null;
   return {asof:list[0].asof, rows:list.filter(r=>r.level!=='total'), total, source:'book'};
 }
-/** ERP 잔액시산표: 재무상태표 줄(rows) + 올해 1월~이번 달 ERP 손익.
- *  미처분이익잉여금은 (재무상태표 값 − 올해 ERP 세전이익)을 이월분으로 두어, 손익 계정과 합쳐 재무상태표와 맞게 한다. */
-function bsErpTrial(curYm, rows, pl){
-  const out=[];
-  let dT=0, cT=0;
-  const leaf=(name, dr, cr)=>{ dr=Math.round(dr||0); cr=Math.round(cr||0); dT+=dr; cT+=cr; return {name, level:'leaf', drBal:dr, drTot:null, crTot:null, crBal:cr}; };
-  const side=(sec, amt)=>{
-    const debitNormal=sec==='유동자산'||sec==='비유동자산';
-    return debitNormal ? (amt>=0?[amt,0]:[0,-amt]) : (amt>=0?[0,amt]:[-amt,0]);
-  };
-  const block=(cat, list)=>{
-    if(!list.length) return;
-    const head={name:cat, level:'cat', drBal:0, drTot:null, crTot:null, crBal:0};
-    out.push(head);
-    let lastSub=null;
-    list.forEach(x=>{
-      if(x.sub && x.sub!==lastSub && x.sub!==cat){ out.push({name:x.sub, level:'sub', drBal:0, drTot:null, crTot:null, crBal:0, _sum:true}); lastSub=x.sub; }
-      const l=leaf(x.name, x.dr, x.cr); out.push(l);
-      head.drBal+=l.drBal; head.crBal+=l.crBal;
-      const s=[...out].reverse().find(r=>r._sum && r.name===x.sub);
-      if(s && x.sub!==cat){ s.drBal+=l.drBal; s.crBal+=l.crBal; }
-    });
-  };
-  const earn=Math.round(pl.preIncome||0);
-  ['유동자산','비유동자산','유동부채','비유동부채'].forEach(sec=>{
-    block(sec, rows.filter(r=>r.section===sec).map(r=>{ const [dr,cr]=side(sec, +r.amount||0); return {name:r.name, sub:r.group, dr, cr}; }));
-  });
-  const eq=rows.filter(r=>r.section==='자본');
-  const byGroup={};
-  eq.forEach(r=>{
-    let name=r.name, amt=+r.amount||0;
-    if(bsNorm(name)===BS_BOOK_RE){ amt-=earn; name=amt>=0?'이월이익잉여금':'이월결손금'; }
-    const g=r.group||'자본';
-    (byGroup[g]=byGroup[g]||[]).push({name, sub:g, ...(()=>{ const [dr,cr]=side('자본', amt); return {dr, cr}; })()});
-  });
-  Object.entries(byGroup).forEach(([g,list])=>block(g, list));
-  [['매출',0,pl.sales],['매출원가',pl.cogs,0],['판매관리비',pl.totalSga,0],['영업외수익',0,pl.otherInc],['영업외비용',pl.otherExp,0]].forEach(([n,dr,cr])=>{
-    const l=leaf(n, dr, cr); l.level='cat'; out.push(l);
-  });
-  out.forEach(r=>{ delete r._sum; });
-  return {asof:'', rows:out, total:{name:'합계', drBal:dT, drTot:null, crTot:null, crBal:cT}, source:'erp'};
-}
 async function renderBalance(){
   if(!_txLoaded){
     txAll=await loadBankTxFromDb();
@@ -9727,17 +9685,18 @@ async function renderBalance(){
     </table>${addRow}
   </div>`;
 
-  /* ── 오른쪽: 합계잔액시산표 (회계사무소 것이 있으면 그것, 없으면 ERP 잔액시산표) ── */
-  let tb=bsTrialOf(balanceData, curYm);
+  /* ── 오른쪽: 합계잔액시산표 (회계사무소에서 받아 올린 것만) ── */
+  const tb=bsTrialOf(balanceData, curYm);
   if(!tb){
-    const y=curYm.slice(0,4), mo=+curYm.slice(5,7);
-    const pl={sales:0,cogs:0,totalSga:0,otherInc:0,otherExp:0,preIncome:0};
-    for(let i=1;i<=mo;i++){
-      try{ const f=plFigures(`${y}-${String(i).padStart(2,'0')}`, false); Object.keys(pl).forEach(k=>{ pl[k]+=+f[k]||0; }); }catch(e){ console.error(e); }
-    }
-    tb=bsErpTrial(curYm, items.filter(r=>!r.missing), pl);
+    tbEl.innerHTML=`<div class="section-box" style="margin-bottom:14px">
+      <div class="section-title">합계잔액시산표</div>
+      <div style="padding:28px;text-align:center;color:#64748b;font-size:13px;line-height:1.7">
+        ${curYm} 합계잔액시산표를 아직 올리지 않았어요.<br>회계사무소에서 받으면 위의 <strong>업로드</strong>로 올려 주세요.</div>
+    </div>`;
+    _balanceCache={curYm,items,totalAsset,totalLiab,totalEquity,diff,asof:view.mode==='book'?view.asof:bsAsofOf(curYm).today,mode:view.mode};
+    return;
   }
-  const isErpTb=tb.source==='erp';
+  const isErpTb=false;
   const cell=(v,show)=>show&&v?fmtW(v):(show?'':'-');
   const tbRows=tb.rows.map(r=>{
     const st=r.level==='cat'?'font-weight:700;background:#fafafa':r.level==='sub'?'font-weight:600;color:#475569':'';
@@ -9754,7 +9713,7 @@ async function renderBalance(){
   const t=tb.total||{};
   const tbDiff=Math.round((t.drBal||0)-(t.crBal||0));
   tbEl.innerHTML=`<div class="section-box" style="margin-bottom:14px">
-    <div class="section-title">합계잔액시산표 <span style="font-weight:400;color:#888;font-size:12px;margin-left:6px">${isErpTb?'ERP 잔액 기준 (합계는 회계사무소 자료에만 있어요)':`회계사무소 ${tb.asof}`}</span></div>
+    <div class="section-title">합계잔액시산표 <span style="font-weight:400;color:#888;font-size:12px;margin-left:6px">신화 ${tb.asof}</span></div>
     <table class="data-tbl" style="table-layout:fixed;font-size:12px">
       <colgroup><col style="width:19%"><col style="width:19%"><col><col style="width:19%"><col style="width:19%"></colgroup>
       <thead>
