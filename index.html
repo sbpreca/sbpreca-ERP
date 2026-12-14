@@ -1670,7 +1670,7 @@ function isCashConfirmedNow(kind, name, tradeMo, dueDate){
   return false;
 }
 // 실제 입금·출금일: cfdt_{buy|sell}_{업체}_{거래월}_{예정일} = 'YYYY-MM-DD' (조회월과 무관)
-// 지난 달 말 기준 잔액(대차대조표)을 예정일 대신 이 날짜로 계산한다.
+// 지난 달 말 기준 잔액(재무제표)을 예정일 대신 이 날짜로 계산한다.
 function cfDateKey(kind, name, tradeMo, due){
   return `cfdt_${kind}_${name}_${tradeMo||''}_${due||''}`;
 }
@@ -2295,8 +2295,7 @@ function savePLNote(text){
 }
 
 let ITEM_PRICES={}; // {품목명: {buy, sell}}
-// ── 대차대조표 ──
-let BS_SECTIONS=['유동자산','비유동자산','유동부채','비유동부채','자본'];
+// ── 재무제표 (재무상태표·합계잔액시산표) ──
 let balanceData={}; // {month: [{id,section,name,amount,note}]}
 async function loadBalanceFromDb(){
   const {data, error}=await sb.from('balance_sheet_items').select('*').order('created_at');
@@ -9312,7 +9311,7 @@ async function applyTxToPL(){
   alert('손익계산서에 반영했어요.\n공제 항목은 공급가액(부가세 제외) 기준입니다.\n손익계산서 탭에서 확인해보세요.');
 }
 
-/* ══════════════ 대차대조표 ══════════════ */
+/* ══════════════ 재무제표 ══════════════ */
 // 분기말(3·6·9·12월)은 회계사무소 재무상태표(.xls)를 올려 확정값으로 쓴다.
 // 그 사이 달은 직전 장부에서 이어 간다.
 //  - 자동: 외상매출금·외상매입금·선급금·선수금(그달 말일, 이번 달은 오늘 기준 ERP 잔액),
@@ -9423,7 +9422,9 @@ function bsCarryRows(curYm, base, data, erp, earnOf){
   for(let k=bsNextMonth(base); k<=curYm; k=bsNextMonth(k)) earn+=earnOf(k)||0;
   earn=Math.round(earn);
   const rows=[]; const seen=new Set();
-  const manualRow=(r, ov)=>({...r, id:ov.id, amount:+ov.amount||0, kind:'manual', editable:ov.month===curYm, note:''});
+  // 결산은 분기말만 보므로, 이 분기(직전 분기말 다음 달~이번 분기말)에 넣은 수기 값은 여기서 고치고 취소한다
+  let qStart=curYm; for(let i=0;i<3;i++){ const [y,m]=qStart.split('-').map(Number); qStart=m===1?`${y-1}-12`:`${y}-${String(m-1).padStart(2,'0')}`; }
+  const manualRow=(r, ov)=>({...r, id:ov.id, amount:+ov.amount||0, kind:'manual', editable:ov.month>qStart, note:''});
   book.forEach(it=>{
     const nm=bsNorm(it.name), key=BS_BOOK_FLOW[nm];
     seen.add(nm);
@@ -9540,7 +9541,7 @@ function bsTrialOf(data, month){
   }).sort((a,b)=>a.order-b.order);
   if(!list.length) return null;
   const total=list.find(r=>r.level==='total')||null;
-  return {asof:list[0].asof, rows:list.filter(r=>r.level!=='total'), total, source:'book'};
+  return {asof:list[0].asof, rows:list.filter(r=>r.level!=='total'), total};
 }
 async function renderBalance(){
   if(!_txLoaded){
@@ -9685,6 +9686,8 @@ async function renderBalance(){
     </table>${addRow}
   </div>`;
 
+  _balanceCache={curYm,items,totalAsset,totalLiab,totalEquity,diff,asof:view.mode==='book'?view.asof:bsAsofOf(curYm).today,mode:view.mode};
+
   /* ── 오른쪽: 합계잔액시산표 (회계사무소에서 받아 올린 것만) ── */
   const tb=bsTrialOf(balanceData, curYm);
   if(!tb){
@@ -9693,20 +9696,17 @@ async function renderBalance(){
       <div style="padding:28px;text-align:center;color:#64748b;font-size:13px;line-height:1.7">
         ${curYm} 합계잔액시산표를 아직 올리지 않았어요.<br>회계사무소에서 받으면 위의 <strong>업로드</strong>로 올려 주세요.</div>
     </div>`;
-    _balanceCache={curYm,items,totalAsset,totalLiab,totalEquity,diff,asof:view.mode==='book'?view.asof:bsAsofOf(curYm).today,mode:view.mode};
     return;
   }
-  const isErpTb=false;
-  const cell=(v,show)=>show&&v?fmtW(v):(show?'':'-');
   const tbRows=tb.rows.map(r=>{
     const st=r.level==='cat'?'font-weight:700;background:#fafafa':r.level==='sub'?'font-weight:600;color:#475569':'';
     const pad=r.level==='cat'?10:r.level==='sub'?18:28;
     const nm=r.level==='sub'?`&lt;${escHtml(r.name)}&gt;`:escHtml(r.name);
     return `<tr style="${st}">
       <td class="r" style="padding:6px 8px;${num}">${r.drBal?fmtW(r.drBal):''}</td>
-      <td class="r" style="padding:6px 8px;${num};color:#64748b">${isErpTb?'':(r.drTot?fmtW(r.drTot):'')}</td>
+      <td class="r" style="padding:6px 8px;${num};color:#64748b">${r.drTot?fmtW(r.drTot):''}</td>
       <td style="padding:6px 8px;padding-left:${pad}px">${nm}</td>
-      <td class="r" style="padding:6px 8px;${num};color:#64748b">${isErpTb?'':(r.crTot?fmtW(r.crTot):'')}</td>
+      <td class="r" style="padding:6px 8px;${num};color:#64748b">${r.crTot?fmtW(r.crTot):''}</td>
       <td class="r" style="padding:6px 8px;${num}">${r.crBal?fmtW(r.crBal):''}</td>
     </tr>`;
   }).join('');
@@ -9723,17 +9723,15 @@ async function renderBalance(){
       <tbody>${tbRows}
         <tr style="font-weight:700;background:#f5f5f5;border-top:2px solid #ddd">
           <td class="r" style="padding:7px 8px;${num}">${fmtW(t.drBal||0)}</td>
-          <td class="r" style="padding:7px 8px;${num}">${isErpTb?'':fmtW(t.drTot||0)}</td>
+          <td class="r" style="padding:7px 8px;${num}">${fmtW(t.drTot||0)}</td>
           <td style="padding:7px 8px;text-align:center">합계</td>
-          <td class="r" style="padding:7px 8px;${num}">${isErpTb?'':fmtW(t.crTot||0)}</td>
+          <td class="r" style="padding:7px 8px;${num}">${fmtW(t.crTot||0)}</td>
           <td class="r" style="padding:7px 8px;${num}">${fmtW(t.crBal||0)}</td>
         </tr>
         ${tbDiff?`<tr><td colspan="5" style="padding:6px 10px;font-size:11px;color:#dc2626;text-align:right">차변 − 대변 ${fmtW(tbDiff)}</td></tr>`:''}
       </tbody>
     </table>
   </div>`;
-
-  _balanceCache={curYm,items,totalAsset,totalLiab,totalEquity,diff,asof:view.mode==='book'?view.asof:bsAsofOf(curYm).today,mode:view.mode};
 }
 let _balanceCache=null;
 const bsOpenGroups=new Set(); // 펼쳐 둔 자산·부채·자본 (탭을 다시 그려도 유지)
