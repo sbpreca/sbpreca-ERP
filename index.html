@@ -972,6 +972,30 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
         <tfoot id="tx-summary-foot"></tfoot>
       </table>
     </div>
+
+    <div class="section-box" style="margin-top:14px">
+      <div class="section-title">
+        <span>급여대장·이자지급대장 <span style="font-size:12px;color:#888;font-weight:400;margin-left:8px">회계사무소 엑셀을 올리면 통장 급여 출금을 대장대로 나눠 손익에 넣어요</span></span>
+        <div style="display:flex;gap:8px;align-items:center;font-size:12px">
+          <span style="color:#555">차량유지비 계정</span>
+          <select id="payroll-car-acc" onchange="savePayrollCarAccount(this.value)" style="font-size:12px;padding:3px">
+            <option value="급여">급여에 포함</option><option value="차량유지비">차량유지비로 따로</option>
+          </select>
+          <input type="file" id="payroll-file" accept=".xls,.xlsx" multiple onchange="handlePayrollFiles(event)" style="font-size:12px">
+        </div>
+      </div>
+      <p id="payroll-status" style="font-size:12px;color:#888;padding:0 12px 8px;margin:0"></p>
+      <table class="data-tbl">
+        <thead><tr>
+          <th>이름</th><th class="r" style="width:110px">급여 실지급</th><th class="r" style="width:100px" title="급여 실지급에 포함된 금액">└ 차량유지비</th>
+          <th class="r" style="width:110px">이자 실지급</th><th class="r" style="width:110px">예상 출금</th>
+          <th class="r" style="width:110px">통장 출금</th><th class="r" style="width:90px">차이</th>
+        </tr></thead>
+        <tbody id="payroll-body"></tbody>
+        <tfoot id="payroll-foot"></tfoot>
+      </table>
+      <p style="font-size:12px;color:#999;padding:8px 12px 10px;margin:0">※ 통장에서 이름이 들어간 출금(계정이 급여·이자비용·미분류인 것)을 사람별로 모아, 이자 실지급액은 이자비용, 차량유지비는 고른 계정, 나머지는 급여로 넣어요. 통장에서 나간 금액 기준이라, 원천징수 세금·4대보험은 나중에 납부할 때 지출분류에서 잡혀요. 대장을 올린 뒤 위의 「손익계산서에 반영」을 눌러주세요.</p>
+    </div>
   </div>
 
   <!-- 연간 현황 -->
@@ -7769,7 +7793,7 @@ function priorYearMonth(ym){
 // 공제(과세)는 공급가액(÷1.1), 불공제는 출금액 그대로
 function aggregateSgaFromBank(ym){
   const map={};
-  (txAll||[]).forEach(t=>{
+  payrollAdjustRows(txAll).forEach(t=>{
     if(ym && t.year_month!==ym) return;
     if(t.direction!=='out') return;
     const isSga=t.pl_type==='판관비' || ACCOUNT_PLTYPE[t.account]==='판관비';
@@ -8826,7 +8850,7 @@ let _annualCache=null;
 // 계정과목 → 손익 반영 여부 매핑
 const ACCOUNT_PLTYPE={
   '급여':'판관비','보험료':'판관비','지급수수료':'판관비','여비교통비':'판관비','통신비':'판관비',
-  '복리후생비':'판관비','접대비':'판관비','기업업무추진비':'판관비','소모품비':'판관비','사무용품비':'판관비',
+  '복리후생비':'판관비','접대비':'판관비','차량유지비':'판관비','기업업무추진비':'판관비','소모품비':'판관비','사무용품비':'판관비',
   '수도광열비':'판관비','전력비':'판관비','세금과공과':'판관비','감가상각비':'판관비','지급임차료':'판관비','운반비':'판관비','도서인쇄비':'판관비',
   '이자수익':'영업외수익','잡수익':'영업외수익',
   '이자비용':'영업외비용','잡손실':'영업외비용',
@@ -9193,8 +9217,9 @@ async function renderTxSummary(){
   const curYm=sel.value || months[0] || nowYm;
   sel.innerHTML=(months.length?months:[nowYm]).map(m=>`<option value="${m}"${m===curYm?' selected':''}>${m}</option>`).join('');
   sel.value=curYm;
+  renderPayrollBox(curYm);
 
-  const rows=txAll.filter(t=>t.year_month===curYm);
+  const rows=payrollAdjustRows(txAll.filter(t=>t.year_month===curYm));
   const byAccount={};
   rows.forEach(t=>{
     if(!byAccount[t.account]) byAccount[t.account]={account:t.account, pl_type:t.pl_type, in:0, out:0};
@@ -9252,10 +9277,254 @@ async function renderTxSummary(){
     + (phoneSupport?`<tr><td colspan="3" style="font-size:12px;color:#888;font-weight:400">휴대폰 ${fmt(phoneSupport)}원은 개인 명의 지원입니다. 매입세액에 넣지 않습니다.</td></tr>`:'');
 }
 
+/* ══════════════ 급여대장·이자지급대장 (회계사무소 엑셀) ══════════════
+   지급월별로 closing_state 'payroll:YYYY-MM'에 {pay, interest}를 JSON으로 저장한다.
+   손익에는 통장 출금 기준으로 넣는다: 사람별 출금 합계에서 이자 실지급액 → 이자비용,
+   차량유지비 → 고른 계정, 나머지 → 급여. 대장 금액을 따로 더하지 않으므로 원천세·4대보험 납부와 겹치지 않는다. */
+const PAYROLL_MATCH_ACCOUNTS=new Set(['급여','이자비용','미분류']);
+function payrollKey(ym){ return 'payroll:'+ym; }
+function payrollDoc(ym){
+  const raw=ym && closingState[payrollKey(ym)];
+  if(!raw) return null;
+  try{ const d=JSON.parse(raw); return d && (d.pay || d.interest) ? d : null; }catch(e){ return null; }
+}
+function payNorm(v){ return String(v==null?'':v).replace(/\s+/g,''); }
+function payNum(v){ const n=+String(v==null?'':v).replace(/,/g,''); return isFinite(n)?n:0; }
+/** 급여대장 엑셀(행 배열) → {ym, pay_date, people:[{name, title, items:{기본급,차량유지비…}, gross, deduct, net}]} */
+function parsePayrollRows(rows){
+  const all=rows.map(r=>(r||[]).map(v=>String(v==null?'':v)));
+  const text=all.map(r=>r.join(' ')).join('\n');
+  const ymM=text.match(/(\d{4})년\s*(\d{1,2})월분/);
+  const payM=text.match(/지급\s*:\s*(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일/);
+  const hr=all.findIndex(r=>r.some(v=>payNorm(v)==='성명'));
+  if(hr<0) throw new Error('급여대장에서 「성명」 머리글을 찾지 못했어요.');
+  const nameCol=all[hr].findIndex(v=>payNorm(v)==='성명');
+  // 머리글 3줄: 칸 이름 → [줄, 열]
+  const head={};
+  for(let k=0;k<3;k++) (all[hr+k]||[]).forEach((v,c)=>{ const n=payNorm(v); if(n && c>nameCol && !(n in head)) head[n]=[k,c]; });
+  const need=['지급합계','차인지급액'];
+  const lack=need.filter(n=>!head[n]);
+  if(lack.length) throw new Error('급여대장에서 '+lack.join('·')+' 칸을 찾지 못했어요.');
+  const grossCol=head['지급합계'][1];
+  const dedCol=head['공제합계']?head['공제합계'][1]:-1;
+  // 지급 항목: 첫 줄에서 성명 다음 ~ 공제 항목(국민연금 등) 전까지
+  const firstDeduct=['국민연금','건강보험','고용보험','소득세'].map(n=>head[n]&&head[n][0]===0?head[n][1]:99).reduce((a,b)=>Math.min(a,b),99);
+  const payItems=Object.entries(head).filter(([n,[k,c]])=>k===0 && c<firstDeduct && c<grossCol);
+  const people=[];
+  for(let r=hr+3;r<all.length;r++){
+    const row=all[r];
+    const name=String(row[nameCol]||'').trim();
+    const first=payNorm(row[0]);
+    if(first==='합계' || payNorm(name)==='합계') break;
+    if(!name || !first || /^\d{4}-\d{2}-\d{2}$/.test(first)) continue;
+    const at=(k,c)=>payNum((all[r+k]||[])[c]);
+    const items={};
+    payItems.forEach(([n,[k,c]])=>{ const v=at(0,c); if(v) items[n]=v; });
+    people.push({name, title:String((all[r+1]||[])[nameCol]||'').trim(), items,
+      gross:at(head['지급합계'][0], grossCol),
+      deduct:dedCol>=0?at(head['공제합계'][0], dedCol):0,
+      net:at(head['차인지급액'][0], head['차인지급액'][1])});
+    r+=2;
+  }
+  if(!people.length) throw new Error('급여대장에서 사람별 줄을 찾지 못했어요.');
+  const ym=payM ? `${payM[1]}-${payM[2].padStart(2,'0')}` : ymM ? `${ymM[1]}-${ymM[2].padStart(2,'0')}` : '';
+  return {ym, belong:ymM?`${ymM[1]}-${ymM[2].padStart(2,'0')}`:'',
+    pay_date:payM?`${payM[1]}-${payM[2].padStart(2,'0')}-${payM[3].padStart(2,'0')}`:'', people};
+}
+/** 이자·배당소득 지급대장 엑셀 → {ym, rows:[{name, kind, gross, tax, local, net, principal, rate}]} */
+function parseInterestRows(rows){
+  const all=rows.map(r=>(r||[]).map(v=>String(v==null?'':v)));
+  const hr=all.findIndex(r=>r.some(v=>payNorm(v).startsWith('성명')));
+  if(hr<0) throw new Error('이자지급대장에서 「성명」 머리글을 찾지 못했어요.');
+  const col=pre=>all[hr].findIndex(v=>payNorm(v).startsWith(pre));
+  const cName=col('성명'), cKind=col('소득구분'), cYm=col('귀속'), cGross=col('지급액'), cRate=col('세율'), cTax=col('소득세'), cNet=col('차인지급액');
+  if([cName,cGross,cNet].some(c=>c<0)) throw new Error('이자지급대장에서 성명·지급액·차인지급액 칸을 찾지 못했어요.');
+  const out=[];
+  let ym='';
+  for(let r=hr+1;r<all.length;r++){
+    const row=all[r];
+    if(!/^\d+(\.0)?$/.test(payNorm(row[0])) || !String(row[cName]||'').trim()) continue;
+    const next=all[r+1]||[];
+    // 원금·이율: 차인지급액 오른쪽 숫자 칸(윗줄 원금, 아랫줄 이율)
+    let principal=0, rate=0;
+    for(let c=cNet+1;c<row.length;c++){ const v=payNum(row[c]); if(v>0){ principal=v; rate=payNum(next[c]); break; } }
+    const ymCell=cYm>=0?String(row[cYm]).match(/(\d{4})\D+(\d{1,2})/):null;
+    if(ymCell && !ym) ym=`${ymCell[1]}-${ymCell[2].padStart(2,'0')}`;
+    out.push({name:String(row[cName]).trim(), kind:cKind>=0?String(row[cKind]).trim():'',
+      gross:payNum(row[cGross]), tax_rate:cRate>=0?payNum(row[cRate]):0,
+      tax:cTax>=0?payNum(row[cTax]):0, local:cTax>=0?payNum(next[cTax]):0,
+      net:payNum(row[cNet]), principal, rate});
+    r++;
+  }
+  if(!ym){
+    const m=all.map(r=>r.join(' ')).join('\n').match(/\((\d{4})년\s*(\d{1,2})월\)/);
+    if(m) ym=`${m[1]}-${m[2].padStart(2,'0')}`;
+  }
+  if(!out.length) throw new Error('이자지급대장에서 지급 줄을 찾지 못했어요.');
+  return {ym, rows:out};
+}
+function payrollKindOf(rows){
+  const text=rows.slice(0,6).map(r=>(r||[]).join(' ')).join(' ').replace(/\s+/g,'');
+  if(text.includes('급여대장')) return 'pay';
+  if(text.includes('지급대장') && (text.includes('이자') || text.includes('배당'))) return 'interest';
+  return '';
+}
+/** 사람별: 급여 실지급, 차량유지비, 이자 실지급(여러 건 합) */
+function payrollPeople(doc){
+  const map=new Map();
+  const get=name=>{ if(!map.has(name)) map.set(name,{name, payNet:0, car:0, intNet:0, intGross:0, hasPay:false}); return map.get(name); };
+  ((doc && doc.pay && doc.pay.people)||[]).forEach(p=>{ const x=get(p.name); x.payNet+=+p.net||0; x.car+=+((p.items||{})['차량유지비'])||0; x.hasPay=true; });
+  ((doc && doc.interest && doc.interest.rows)||[]).forEach(r=>{ const x=get(r.name); x.intNet+=+r.net||0; x.intGross+=+r.gross||0; });
+  return [...map.values()];
+}
+function payrollCarAccount(){ return MY.payroll_car_account==='차량유지비' ? '차량유지비' : '급여'; }
+/** 그달 통장 출금 중 이 사람 이름이 들어간 것 (긴 이름부터 먼저 짝지음) */
+function payrollMatchRows(monthRows, people){
+  const used=new Set(), out=new Map();
+  [...people].sort((a,b)=>b.name.length-a.name.length).forEach(p=>{
+    out.set(p.name, monthRows.filter((t,i)=>{
+      if(used.has(i) || t.direction!=='out') return false;
+      if(t.account==='지급수수료') return false;
+      if(!String(t.description||'').includes(p.name)) return false;
+      used.add(i); return true;
+    }));
+  });
+  return out;
+}
+/** 손익 집계용: 대장이 있는 달은 사람별 급여 출금을 급여·차량유지비·이자비용 줄로 바꿔 돌려준다 */
+function payrollAdjustRows(rows){
+  const list=rows||[];
+  const months=[...new Set(list.map(t=>t.year_month))].filter(ym=>payrollDoc(ym));
+  if(!months.length) return list;
+  const replaced=new Set(), extra=[];
+  const carAcc=payrollCarAccount();
+  months.forEach(ym=>{
+    const people=payrollPeople(payrollDoc(ym));
+    const monthRows=list.filter(t=>t.year_month===ym);
+    const matched=payrollMatchRows(monthRows, people);
+    people.forEach(p=>{
+      const hits=(matched.get(p.name)||[]).filter(t=>PAYROLL_MATCH_ACCOUNTS.has(t.account));
+      const total=hits.reduce((s,t)=>s+(+t.amount||0),0);
+      if(!total) return;
+      hits.forEach(t=>replaced.add(t));
+      const interest=Math.min(p.intNet, total);
+      const car=Math.min(p.car, total-interest);
+      const base=hits[0];
+      const push=(account, amount)=>{ if(amount>0) extra.push({...base, account, pl_type:ACCOUNT_PLTYPE[account]||'비손익', amount, vat_type:'불공제', _payroll:p.name}); };
+      push('급여', total-interest-car);
+      push(carAcc, car);
+      push('이자비용', interest);
+    });
+  });
+  return [...list.filter(t=>!replaced.has(t)), ...extra];
+}
+async function handlePayrollFiles(e){
+  const files=[...(e.target.files||[])];
+  const status=document.getElementById('payroll-status');
+  let lastYm='';
+  const msgs=[];
+  for(const file of files){
+    try{
+      const wb=XLSX.read(await file.arrayBuffer(),{type:'array'});
+      const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1, defval:''});
+      const kind=payrollKindOf(rows);
+      if(!kind) throw new Error('급여대장이나 이자·배당소득 지급대장 양식이 아니에요.');
+      const parsed=kind==='pay' ? parsePayrollRows(rows) : parseInterestRows(rows);
+      if(!/^\d{4}-\d{2}$/.test(parsed.ym)) throw new Error('지급월을 읽지 못했어요.');
+      const key=payrollKey(parsed.ym);
+      const doc=payrollDoc(parsed.ym)||{};
+      const label=kind==='pay'?'급여대장':'이자지급대장';
+      if(doc[kind] && !confirm(`${parsed.ym} ${label}가 이미 있어요. 새 파일로 바꿀까요?`)) continue;
+      doc[kind]={...parsed, file:file.name, uploaded_at:new Date().toISOString()};
+      const value=JSON.stringify(doc);
+      const {error}=await sb.from('closing_state').upsert({key, value},{onConflict:'key'});
+      if(error) throw new Error('저장하지 못했어요: '+(error.message||''));
+      closingState[key]=value;
+      lastYm=parsed.ym;
+      msgs.push(`${parsed.ym} ${label} ${kind==='pay'?parsed.people.length+'명':parsed.rows.length+'건'}`);
+    }catch(err){
+      console.error(err);
+      alert(`${file.name}: ${err.message||err}`);
+    }
+  }
+  e.target.value='';
+  if(msgs.length && status) status.textContent='올림: '+msgs.join(' · ')+' · 확인 뒤 「손익계산서에 반영」을 눌러주세요';
+  if(lastYm){
+    const sel=document.getElementById('tx-summary-month');
+    if(sel && [...sel.options].some(o=>o.value===lastYm)) sel.value=lastYm;
+    renderTxSummary();
+  }
+}
+async function deletePayrollDoc(ym, kind){
+  const doc=payrollDoc(ym);
+  if(!doc || !doc[kind]) return;
+  const label=kind==='pay'?'급여대장':'이자지급대장';
+  if(!confirm(`${ym} ${label}를 지울까요? 손익은 「손익계산서에 반영」을 다시 눌러야 바뀌어요.`)) return;
+  const key=payrollKey(ym);
+  const next={...doc}; delete next[kind];
+  const res=(next.pay || next.interest)
+    ? await sb.from('closing_state').upsert({key, value:JSON.stringify(next)},{onConflict:'key'})
+    : await sb.from('closing_state').delete().eq('key', key);
+  if(res.error){ alert('지우지 못했어요.'); return; }
+  if(next.pay || next.interest) closingState[key]=JSON.stringify(next); else delete closingState[key];
+  renderTxSummary();
+}
+async function savePayrollCarAccount(v){
+  const prev=MY.payroll_car_account;
+  MY.payroll_car_account=v==='차량유지비'?'차량유지비':'급여';
+  const ok=await saveConfigToDb();
+  if(!ok){ MY.payroll_car_account=prev; alert('저장하지 못했어요.'); }
+  renderTxSummary();
+}
+function renderPayrollBox(ym){
+  const body=document.getElementById('payroll-body');
+  if(!body) return;
+  const foot=document.getElementById('payroll-foot');
+  const status=document.getElementById('payroll-status');
+  const carSel=document.getElementById('payroll-car-acc');
+  if(carSel) carSel.value=payrollCarAccount();
+  const doc=payrollDoc(ym);
+  if(status){
+    const part=(kind,label)=>doc && doc[kind]
+      ? `${label} ✓ <a href="#" onclick="deletePayrollDoc('${ym}','${kind}');return false" style="color:#dc2626;font-size:11px">지우기</a>`
+      : `${label} 없음`;
+    status.innerHTML=`${escHtml(ym)} · ${part('pay','급여대장')}${doc&&doc.pay&&doc.pay.pay_date?` (지급 ${escHtml(doc.pay.pay_date)})`:''} · ${part('interest','이자지급대장')}`;
+  }
+  if(!doc){
+    body.innerHTML=`<tr><td colspan="7" style="text-align:center;color:#bbb;padding:1.2rem">이 달 대장을 올리지 않았어요. 통장 급여 출금은 전액 급여로 들어가요</td></tr>`;
+    if(foot) foot.innerHTML='';
+    return;
+  }
+  const people=payrollPeople(doc);
+  const monthRows=(txAll||[]).filter(t=>t.year_month===ym);
+  const matched=payrollMatchRows(monthRows, people);
+  let sum={pay:0,car:0,int:0,exp:0,bank:0};
+  body.innerHTML=people.map(p=>{
+    const hits=matched.get(p.name)||[];
+    const bank=hits.reduce((s,t)=>s+(+t.amount||0),0);
+    const expected=p.payNet+p.intNet;
+    const diff=bank-expected;
+    const off=hits.filter(t=>!PAYROLL_MATCH_ACCOUNTS.has(t.account));
+    sum.pay+=p.payNet; sum.car+=p.car; sum.int+=p.intNet; sum.exp+=expected; sum.bank+=bank;
+    const note=!hits.length ? '<div style="font-size:11px;color:#9a3412">통장에서 이 이름의 출금을 못 찾았어요</div>'
+      : off.length ? `<div style="font-size:11px;color:#9a3412">계정이 ${[...new Set(off.map(t=>t.account))].map(escHtml).join('·')}인 출금은 손익 나누기에서 빠져요</div>` : '';
+    return `<tr>
+      <td>${escHtml(p.name)}${note}</td>
+      <td class="r">${p.hasPay?fmt(p.payNet):'-'}</td>
+      <td class="r" style="color:#888">${p.car?fmt(p.car):'-'}</td>
+      <td class="r">${p.intNet?fmt(p.intNet):'-'}</td>
+      <td class="r" style="font-weight:600">${fmt(expected)}</td>
+      <td class="r">${hits.length?fmt(bank):'-'}</td>
+      <td class="r" style="font-weight:600;color:${!hits.length?'#bbb':diff?'#dc2626':'#166534'}">${!hits.length?'-':diff?fmt(diff):'✓'}</td>
+    </tr>`;
+  }).join('');
+  if(foot) foot.innerHTML=`<tr class="tot"><td>합계</td><td class="r">${fmt(sum.pay)}</td><td class="r">${fmt(sum.car)}</td><td class="r">${fmt(sum.int)}</td><td class="r">${fmt(sum.exp)}</td><td class="r">${fmt(sum.bank)}</td><td class="r">${fmt(sum.bank-sum.exp)}</td></tr>`;
+}
+
 async function applyTxToPL(){
   const ym=document.getElementById('tx-summary-month').value;
   if(!ym) return;
-  const rows=txAll.filter(t=>t.year_month===ym);
+  const rows=payrollAdjustRows(txAll.filter(t=>t.year_month===ym));
   const bankSga=new Set(aggregateSgaFromBank(ym).map(i=>i.name));
   const prev=priorYearMonth(ym);
   const priorNames=new Set();
@@ -9263,6 +9532,9 @@ async function applyTxToPL(){
   aggregateSgaFromBank(prev).forEach(i=>priorNames.add(i.name));
   const missing=[...priorNames].filter(n=>!bankSga.has(n)).sort((a,b)=>a.localeCompare(b,'ko'));
   let msg=`${ym} 손익계산서의 판관비/영업외손익을 지금 분류된 내역으로 덮어쓸까요?\n\n· 공제(과세) 판관비는 부가세 제외(÷1.1)한 공급가액으로 넣어요\n· 급여·보험료·세금과공과·기업업무추진비·500원 지급수수료(이체수수료)는 출금액 그대로예요\n· 기존 수동 입력값(판관비)은 사라져요\n· 영업외손익은 이번 분류에 없는 기존 항목을 그대로 남겨요`;
+  if(payrollDoc(ym)){
+    msg+=`\n· 급여대장·이자지급대장 기준으로 급여 출금을 급여·차량유지비·이자비용으로 나눠요`;
+  }
   if(missing.length){
     msg+=`\n\n⚠ 지난달에는 있었는데 이번 달 지출분류에 없는 계정: ${missing.join(', ')}\n이 계정들은 손익에서 빠집니다. 은행 내역을 더 올린 뒤 반영하는 편이 안전해요.`;
   }
