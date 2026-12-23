@@ -7588,8 +7588,11 @@ function renderAdvancePayments(){
           const color = isNeg ? '#dc2626' : '#166534';
           const taxMonth = s.tax_date ? String(s.tax_date).slice(0,7) : '';
           return `<tr>
-            <td style="font-size:12px;font-weight:600">${s.company}</td>
-            <td class="r" style="color:${color};font-weight:700">${isNeg?'-':'+'} ${fmtW(Math.abs(s.amount))}</td>
+            <td><input value="${escHtml(s.company||'')}" title="업체명을 고치면 마감 차감도 다시 계산해요" style="width:100%;min-width:110px;font-size:12px;font-weight:600;border:1px solid #eee;padding:3px;border-radius:4px"
+              onchange="saveSplitField('${s.id}','company',this.value)"></td>
+            <td><input inputmode="numeric" value="${isNeg?'-':'+'}${fmt(Math.abs(+s.amount||0))}" title="양수(+)는 선수금, 음수(−)는 선급금이에요${s.is_vat_included?' · VAT 포함 금액':' · 공급가액(VAT 별도)'}"
+              style="width:100%;min-width:120px;text-align:right;font-size:12px;font-weight:700;color:${color};border:1px solid #eee;padding:3px;border-radius:4px"
+              onchange="saveSplitField('${s.id}','amount',this.value)"></td>
             <td><input type="date" value="${s.due_date||''}" style="width:100%;font-size:11px;border:1px solid #eee;padding:3px;border-radius:4px"
               onchange="saveSplitField('${s.id}','due_date',this.value)"></td>
             <td><input type="month" data-split-id="${s.id}" data-field="tax_date" value="${taxMonth}" style="width:100%;min-width:118px;font-size:11px;border:1px solid #eee;padding:3px;border-radius:4px"
@@ -7708,7 +7711,22 @@ async function saveSplitField(id, field, value){
   } else if(field==='settled'){
     next=!!value;
   } else if(field==='amount'){
-    next=+value||0;
+    const raw=String(value||'').trim();
+    const mag=Math.round(Math.abs(+raw.replace(/[^\d.]/g,'')||0));
+    if(!mag){ alert('금액을 입력해주세요'); renderAdvancePayments(); return; }
+    // 부호가 선수금(+)·선급금(−)을 가르고, 연결 발주도 그쪽 품목만 본다. 부호 없이 적으면 원래 부호를 따른다
+    const wasNeg=(+prev||0)<0;
+    const askNeg=/^[-−]/.test(raw), askPos=/^\+/.test(raw);
+    next=wasNeg ? -mag : mag;
+    if((askNeg && !wasNeg) || (askPos && wasNeg)){
+      alert('선수금(+)과 선급금(−)은 서로 바꿀 수 없어요.\n지우고 다시 넣어 주세요.');
+      renderAdvancePayments(); return;
+    }
+    if(next===+prev){ renderAdvancePayments(); return; }
+  } else if(field==='company'){
+    next=String(value||'').trim();
+    if(!next){ alert('업체명을 입력해주세요'); renderAdvancePayments(); return; }
+    if(next===prev) return;
   } else if(field==='order_no'){
     next=String(value||'').trim()||null;
   }
@@ -7730,7 +7748,8 @@ async function saveSplitField(id, field, value){
     if(splitLinkKey(s)) renderClosing();
     return;
   }
-  if(field==='order_no'){ renderClosing(); return; }
+  // 업체명·금액은 미수금·미지급 차감과 부가세 기대값을 바꾼다
+  if(field==='order_no' || field==='amount' || field==='company'){ renderClosing(); return; }
   renderAdvancePayments();
 }
 
