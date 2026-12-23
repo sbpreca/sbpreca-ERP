@@ -258,6 +258,11 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
 .ts-tbl td.l{text-align:left}
 .ts-tbl td.r{text-align:right}
 .ts-tbl tr.empty-row td{height:42px;color:#111;background:#fff}
+/* 품목이 많은 장: 줄 높이를 줄여 A4 한 장에 담는다 (--ts-row-h는 tsPageHtml이 정한다) */
+.ts-tbl.ts-dense tbody td{height:var(--ts-row-h);line-height:1.1}
+.ts-tbl.ts-dense .doc-fit-text{max-height:calc(var(--ts-row-h) - 2px);overflow:hidden}
+.ts-tbl.ts-dense td.doc-memo{padding:0 4px}
+.ts-tbl.ts-dense .doc-memo-wrap{min-height:0;height:calc(var(--ts-row-h) - 2px)}
 .ts-tbl tfoot td{background:#1f3864;color:#fff;font-weight:700;padding:8px 8px}
 .ts-note{flex:1 1 auto;min-height:0;display:flex;border:var(--doc-frame);margin-top:8px;box-sizing:border-box}
 .ts-note-key{background:#f0f0f0;padding:8px 8px;width:68px;min-width:68px;display:flex;align-items:flex-start;justify-content:center;text-align:center;font-size:11px;color:#111;font-weight:700;border-right:var(--doc-line);line-height:1.4;box-sizing:border-box}
@@ -550,7 +555,8 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
         <option value="미납품">미납품</option>
         <option value="납품완료">납품완료</option>
       </select>
-      <button class="btn btn-po" style="margin-left:auto" onclick="printDeliverByCompany()">업체별 출력</button>
+      <button class="btn btn-ts" style="margin-left:auto" onclick="showMergedTS()" title="월과 매출처를 고르면, 화면에 보이는 납품을 거래명세표 1장으로 묶어요">거래명세표 1장으로 묶기</button>
+      <button class="btn btn-po" onclick="printDeliverByCompany()">업체별 출력</button>
     </div>
     <div class="metrics" id="dl-metrics"></div>
     <div id="ts-action-bar" class="ts-action-bar">
@@ -4603,10 +4609,23 @@ function tsRecipientKey(item){
   const norm=v=>docFieldText(formatDocContact(String(v||''))).replace(/\s+/g,'');
   return co+'|'+norm(di.contact)+'|'+String(di.addr||'').replace(/\s+/g,'');
 }
-/** 품목들을 받는 쪽(매출처+담당자+주소)별로 묶는다 */
+/** 여러 납품을 한 장으로 묶어 발행한 명세서인지 (원번호 기준, 설정 MY.ts_merged에 저장) */
+function isMergedTs(item){
+  const orig=resolveTsOrig(item, '');
+  return !!(orig && MY && MY.ts_merged && MY.ts_merged[orig]);
+}
+function markMergedTs(origNo){
+  const orig=stripTsRevSuffix(origNo);
+  if(!orig) return;
+  if(!MY.ts_merged||typeof MY.ts_merged!=='object') MY.ts_merged={};
+  if(MY.ts_merged[orig]) return;
+  MY.ts_merged[orig]=true;
+  saveConfigToDb().catch(e=>console.warn('ts merged save', e));
+}
+/** 품목들을 받는 쪽(매출처+담당자+주소)별로 묶는다. 한 장으로 묶어 발행한 것은 담당자가 달라도 나누지 않는다 */
 function groupTsByRecipient(items){
   const groups={};
-  (items||[]).forEach(i=>{const k=tsRecipientKey(i);if(k)(groups[k]=groups[k]||[]).push(i);});
+  (items||[]).forEach(i=>{const k=isMergedTs(i)?sellerCompany(i.seller)+'|묶음|'+resolveTsOrig(i,''):tsRecipientKey(i);if(k)(groups[k]=groups[k]||[]).push(i);});
   return groups;
 }
 function tsMailParties(groups){
@@ -4640,6 +4659,7 @@ function collectItemsForTsEdit(seed){
   const co=sellerCompany(seed.seller);
   const rk=tsRecipientKey(seed);
   const ship=sellShipOf(seed);
+  const merged=isMergedTs(seed);
   const out=[];
   const seen=new Set();
   const add=(o,item,item_idx)=>{
@@ -4652,10 +4672,11 @@ function collectItemsForTsEdit(seed){
     orders.forEach(o=>{
       (o.items||[]).forEach((item,item_idx)=>{
         if(!(+item.samt>0)) return;
-        if(co && tsRecipientKey(item)!==rk) return;
+        if(co && (merged ? sellerCompany(item.seller)!==co : tsRecipientKey(item)!==rk)) return;
         if(sameTsDocFamily(item, seedNo, seedOrig)) add(o,item,item_idx);
       });
     });
+    if(merged) out.sort((a,b)=>sellShipOf(a).localeCompare(sellShipOf(b)));
   }
   // 문서번호가 한쪽 품목에만 있거나 아예 없으면: 같은 매출처·출하일 형제 보강
   // (이미 다른 명세 번호가 있는 품목은 제외)
@@ -5434,6 +5455,9 @@ async function loadRegisteredDeliverToDoc(){
   refreshLoadRegBtn();
 }
 /* ── 거래명세표: 선택 품목, A4 고정 ── */
+const TS_ROWS_PX=336;      // 내역 줄 전체에 쓸 수 있는 높이 (42px × 8줄). 나머지는 특기사항
+const TS_ROW_MIN_PX=21;    // 이보다 낮으면 글씨를 읽기 어렵다
+const TS_MAX_ROWS=Math.floor(TS_ROWS_PX/TS_ROW_MIN_PX); // 한 장에 담을 수 있는 최대 줄 수
 function tsPageHtml({company, seller, contact, addr, its, dy, dm, dd, tsNo, tsOrig, sepClass, tradeDate}){
   const FIXED_ROWS=DOC_LINE_ROWS;
   const si=sellerInfo(seller||company);
@@ -5441,9 +5465,11 @@ function tsPageHtml({company, seller, contact, addr, its, dy, dm, dd, tsNo, tsOr
   const siteName=di.label||sellerSite(seller||'')||'';
   const vatRate=sellVatRate(company||sellerCompany(seller||''));
   const totS=its.reduce((s,i)=>s+(i.samt||0),0),totV=Math.round(totS*vatRate);
-  // 명세표 일자 칸: 지정한 거래일자 우선 (출하일 ship은 발주에 그대로 둠)
+  // 명세표 일자 칸: 줄마다 실제 납품일 (여러 번 납품한 것을 한 장에 묶어도 날짜가 남게)
+  const dense=its.length*42>TS_ROWS_PX;
+  const rowH=Math.max(TS_ROW_MIN_PX, Math.floor(TS_ROWS_PX/Math.max(1,its.length)));
   const dataRows=its.map(r=>{
-    const d=tradeDate||sellShipOf(r);
+    const d=sellShipOf(r)||tradeDate;
     return `<tr>
     <td>${d?d.slice(5).replace('-','.'):'　'}</td>
     ${docFitHtml(r.item||'', 'l')}
@@ -5493,7 +5519,7 @@ function tsPageHtml({company, seller, contact, addr, its, dy, dm, dd, tsNo, tsOr
       <span class="ts-amt-val">￦ ${fmt(totS+totV)}</span>
       <span style="font-size:11px;color:#888">(공급가액 ${fmt(totS)} + 부가세 ${fmt(totV)})</span>
     </div>
-    <table class="ts-tbl">
+    <table class="ts-tbl${dense?' ts-dense':''}"${dense?` style="--ts-row-h:${rowH}px"`:''}>
       <thead><tr><th style="width:52px">납품일</th><th style="width:119px">품명</th><th style="width:139px">규격</th><th style="width:50px">수량</th><th style="width:72px">단가</th><th style="width:82px">공급가액</th><th style="width:70px">부가세</th><th style="width:134px">비고</th></tr></thead>
       <tbody>${dataRows}${blank}</tbody>
       <tfoot><tr>
@@ -5647,6 +5673,59 @@ async function showTSfromDeliver(){
 }
 
 /**
+ * 여러 번 나눠 납품한 것을 거래명세표 1장으로 발행한다.
+ * 납품현황에서 고른 월·매출처로 화면에 보이는 품목이 대상이고, 이미 발급한 품목은 뺀다.
+ * 줄마다 실제 납품일이 찍히고, 문서번호 날짜는 마지막 납품일을 쓴다.
+ */
+async function showMergedTS(){
+  const month=document.getElementById('dl-month').value;
+  const company=document.getElementById('dl-seller').value;
+  if(!month || !company){ alert('위에서 월과 매출처를 먼저 골라주세요.\n고른 납품을 거래명세표 1장으로 묶어요.'); return; }
+  const all=deliverRows.filter(r=>+r.samt>0);
+  const items=all.filter(r=>!String(r.ts_no||'').trim())
+    .sort((a,b)=>sellShipOf(a).localeCompare(sellShipOf(b)));
+  const issued=all.length-items.length;
+  if(!items.length){
+    alert(issued ? '이미 거래명세표를 발급한 납품뿐이에요.\n목록의 [명세서]에서 수정하거나 재발행해 주세요.' : '묶을 납품이 없어요.');
+    return;
+  }
+  if(items.length>TS_MAX_ROWS){
+    alert(`품목이 ${items.length}줄이라 1장에 담을 수 없어요 (최대 ${TS_MAX_ROWS}줄).\n검색이나 상태로 줄여서 나눠 발행해 주세요.`);
+    return;
+  }
+  const byDate={};
+  items.forEach(i=>{ const d=sellShipOf(i); byDate[d]=(byDate[d]||0)+1; });
+  const pend=items.filter(i=>i.status==='미납품').length;
+  const mixed=new Set(items.map(tsRecipientKey)).size>1;
+  const lead=resolveDeliverInfo(items[0].seller, items[0]);
+  const lines=[
+    `${company} · ${month} 납품 ${items.length}건을 거래명세표 1장으로 묶을까요?`,
+    '',
+    ...Object.entries(byDate).map(([d,n])=>`· ${d.slice(5).replace('-','.')} 납품 ${n}건`),
+    `공급가액 합계 ${fmtW(items.reduce((s,i)=>s+(+i.samt||0),0))}`
+  ];
+  if(pend) lines.push('', `※ 아직 미납품인 ${pend}건도 들어가요. 빼려면 상태를 '납품완료'로 고르고 다시 눌러주세요.`);
+  if(issued) lines.push('', `※ 이미 발급한 ${issued}건은 빠져요.`);
+  if(mixed) lines.push('', `※ 담당자나 배송지가 다른 납품이 섞여 있어요. 담당자는 첫 납품 기준(${lead.contact||'미등록'})으로 나가요.`);
+  if(!confirm(lines.join('\n'))) return;
+
+  const tradeDate=sellShipOf(items[items.length-1])||new Date().toISOString().slice(0,10);
+  const tsNo=await confirmTsDocNo(tradeDate, {});
+  if(tsNo===null) return;
+  const tsOrig=stripTsRevSuffix(tsNo);
+  stampTsNoOnItems(items, tsNo, {origNo:tsOrig});
+  markMergedTs(tsOrig);
+  const html=tsPageHtml({
+    company, seller:items[0].seller,
+    contact:lead.contact||resolveSellerContact(items[0].seller)||'　', addr:lead.addr||'',
+    its:items, dy:tradeDate.slice(0,4), dm:tradeDate.slice(5,7), dd:tradeDate.slice(8,10),
+    tsNo, tsOrig, tradeDate, sepClass:''
+  });
+  setDocMailMeta('ts', [{name:company, role:'seller'}], items);
+  openDocOverlay(html);
+}
+
+/**
  * 납품현황 단건 거래명세표
  * mode: 'edit' 기존 번호로 수정 | 'reissue' 새 번호로 재발행 | 'new' 최초 명세서
  * ※ 문서번호는 확인 시 품목(+설정)에 저장. 공유 채번은 프린트/메일 때 확정.
@@ -5663,13 +5742,18 @@ async function quickTS(idx, mode){
   }
   const isEdit=m==='edit';
   const isReissue=m==='reissue';
-  let items;
+  let items, keepMerged=false;
   if(isEdit){
     // 화면 필터와 무관하게 같은 명세 문서의 전체 품목을 모은다
     items=collectItemsForTsEdit(r);
   }else if(isReissue){
-    const sameGroup=collectItemsForTsShipGroup(r);
-    items=sameGroup.length?sameGroup:[r];
+    if(isMergedTs(r) && confirm('여러 납품을 1장으로 묶은 거래명세표예요.\n\n[확인] 1장 그대로 새 번호로 재발행\n[취소] 묶음에서 이 납품일 것만 빼서 따로 발행')){
+      items=collectItemsForTsEdit(r);
+      keepMerged=true;
+    }else{
+      const sameGroup=collectItemsForTsShipGroup(r);
+      items=sameGroup.length?sameGroup:[r];
+    }
   }else{
     const sameGroup=collectItemsForTsShipGroup(r, {requireEmptyTsNo:true});
     items=sameGroup.length?sameGroup:[r];
@@ -5692,6 +5776,7 @@ async function quickTS(idx, mode){
       ? (resolveTsOrig(its.find(i=>i.ts_orig||i.ts_no)||its[0], reuseNo) || stripTsRevSuffix(userDocNo))
       : stripTsRevSuffix(tsNo);
     stampTsNoOnItems(its, tsNo, {origNo:isEdit?(origHint||tsOrig):tsOrig});
+    if(keepMerged) markMergedTs(tsOrig);
     html+=tsPageHtml({
       company, seller:its[0]&&its[0].seller||company, contact:contactMap[seller],
       addr:addrMap[seller],
