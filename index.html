@@ -878,6 +878,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
             <button class="btn btn-save" style="font-size:11px;padding:3px 12px" onclick="addSgaItem()">+ 항목 추가</button>
           </div>
           <p id="sga-source-note" style="margin:0 12px 8px;font-size:12px;color:#888"></p>
+          <div id="payroll-stale-warn" style="display:none;margin:0 12px 8px;padding:8px 10px;background:#fff7ed;border:1px solid #fdba74;border-radius:6px;font-size:12px;color:#9a3412"></div>
           <p id="sga-missing-warn" style="display:none;margin:0 12px 8px;padding:8px 10px;background:#fff7ed;border:1px solid #fdba74;border-radius:6px;font-size:12px;color:#9a3412"></p>
           <table class="data-tbl">
             <thead><tr><th>계정 과목</th><th class="r">금액(공급가액)</th><th style="width:30px"></th></tr></thead>
@@ -7894,11 +7895,12 @@ function priorYearMonth(ym){
 }
 // 지출분류(bank_tx)에서 판관비만 계정별로 합산 (건별 내역은 넣지 않음)
 // 공제(과세)는 공급가액(÷1.1), 불공제는 출금액 그대로
-function aggregateSgaFromBank(ym){
+function aggregateSgaFromBank(ym, skipPayroll){
   const map={};
   payrollAdjustRows(txAll).forEach(t=>{
     if(ym && t.year_month!==ym) return;
     if(t.direction!=='out') return;
+    if(skipPayroll && t._payroll) return;
     const isSga=t.pl_type==='판관비' || ACCOUNT_PLTYPE[t.account]==='판관비';
     if(!isSga) return;
     const acc=String(t.account||'').trim()||'(미분류)';
@@ -7924,7 +7926,9 @@ function sgaAccountsMissingThisMonth(ym){
 }
 /** 저장된 판관비에 없고 지출분류에만 있는 계정을 합쳐 보여 줌 (추가 업로드 후 재반영 전에도 보이게) */
 function mergeSgaSavedWithBank(savedList, ym){
-  const bank=aggregateSgaFromBank(ym||'');
+  // 급여가 저장돼 있으면 대장에서 나눈 몫(차량유지비 등)은 이미 그 안에 있을 수 있다 → 다시 더하면 두 번 잡힌다
+  const paySaved=(savedList||[]).some(i=>String(i.name||'').trim()==='급여' && +i.amt);
+  const bank=aggregateSgaFromBank(ym||'', paySaved);
   if(!(savedList||[]).length){
     return {list:bank, source:bank.length?'bank':'empty', mergedFromBank:[]};
   }
@@ -7942,6 +7946,42 @@ function mergeSgaSavedWithBank(savedList, ym){
   });
   const list=[...map.values()].filter(i=>i.amt).sort((a,b)=>a.name.localeCompare(b.name,'ko'));
   return {list, source:mergedFromBank.length?'mixed':'saved', mergedFromBank};
+}
+/** 급여대장·이자지급대장으로 나눈 금액이 손익계산서에 저장된 금액과 다른 달 (다시 반영 필요).
+ *  차량유지비를 따로 떼면 급여가 줄어드니 급여·이자비용만 견주면 된다. */
+function payrollStaleMonths(){
+  const byMonth={};
+  payrollAdjustRows(txAll||[]).forEach(t=>{
+    if(!t.year_month || t.direction!=='out') return;
+    const m=byMonth[t.year_month]||(byMonth[t.year_month]={pay:0, int:0, split:false});
+    if(t._payroll) m.split=true;
+    if(t.account==='급여') m.pay+=+t.amount||0;
+    else if(t.account==='이자비용') m.int+=+t.amount||0;
+  });
+  const sumOf=(list,name)=>(list||[]).filter(i=>String(i.name||'').trim()===name && i.type!=='inc').reduce((s,i)=>s+(+i.amt||0),0);
+  return Object.keys(byMonth).filter(k=>byMonth[k].split).sort().map(k=>{
+    const m=byMonth[k], saved=sgaData[k]||[];
+    const rows=[];
+    // 판관비를 아직 저장하지 않은 달은 지출분류 금액을 바로 보여 주므로 급여는 견주지 않는다
+    if(saved.length) rows.push({name:'급여', saved:sumOf(saved,'급여'), next:m.pay});
+    rows.push({name:'이자비용', saved:sumOf(otherData[k],'이자비용'), next:m.int});
+    // 이자가 대장·통장에 없는 달은 직접 넣은 이자를 그대로 둔다
+    return {ym:k, rows:rows.filter(x=>Math.abs(x.saved-x.next)>=1 && !(x.name==='이자비용' && !x.next))};
+  }).filter(x=>x.rows.length);
+}
+function renderPayrollStaleWarn(pm){
+  const el=document.getElementById('payroll-stale-warn');
+  if(!el) return;
+  const stale=payrollStaleMonths();
+  if(!stale.length){ el.style.display='none'; el.innerHTML=''; return; }
+  const cur=stale.find(x=>x.ym===pm);
+  el.style.display='block';
+  el.innerHTML=(cur
+      ? `이 달 급여대장·이자지급대장 금액이 손익계산서와 달라요.<br>`
+        +cur.rows.map(x=>`· ${x.name}: 지금 ${fmtW(x.saved)} → 반영하면 <strong>${fmtW(x.next)}</strong>`).join('<br>')+'<br>'
+      : '')
+    +`다시 반영할 달: <strong>${stale.map(x=>escHtml(x.ym)).join(', ')}</strong><br>`
+    +`지출분류 탭에서 그 달을 고르고 「손익계산서에 반영」을 눌러주세요. 판관비에 직접 넣은 금액은 지워지니, 일부러 고친 금액이면 그대로 두세요.`;
 }
 function rollupSgaSaved(){
   const map={};
@@ -8151,6 +8191,7 @@ async function renderPL(){
         ? `${pm} · 저장분 + 지출분류에만 있는 계정(${mergedFromBank.join(', ')}) · 「손익계산서에 반영」을 다시 눌러 저장하세요`
       : (sgaSource==='saved'?(pm?`${pm} · 저장된 계정별 합계 (공급가액)`:'전체 · 저장된 계정별 합계 (공급가액)'):'');
   }
+  renderPayrollStaleWarn(pm);
   const sgaMiss=document.getElementById('sga-missing-warn');
   if(sgaMiss){
     if(missingSga.length){
