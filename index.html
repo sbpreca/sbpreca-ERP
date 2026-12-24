@@ -2540,7 +2540,10 @@ function savePlItemsToDb(category, dataObj){
   clearTimeout(_plSaveTimer[category]);
   _plSaveTimer[category]=setTimeout(async ()=>{
     // 해당 category 전체를 delete-then-insert (단순하고 확실)
-    await sb.from('pl_items').delete().eq('category', category);
+    const failed=error=>{ console.error(error); showSyncStatus('저장 실패', true); };
+    showSyncStatus('저장 중...');
+    const {error:delError}=await sb.from('pl_items').delete().eq('category', category);
+    if(delError){ failed(delError); return; }
     const rows=[];
     Object.entries(dataObj).forEach(([month, items])=>{
       (items||[]).forEach(it=>{
@@ -2549,8 +2552,9 @@ function savePlItemsToDb(category, dataObj){
     });
     if(rows.length){
       const {error}=await sb.from('pl_items').insert(rows);
-      if(error) console.error(error);
+      if(error){ failed(error); return; }
     }
+    showSyncStatus('저장됨');
   }, 400);
 }
 
@@ -7943,7 +7947,7 @@ function mergeSgaSavedWithBank(savedList, ym){
   (savedList||[]).forEach(i=>{
     const n=String(i.name||'').trim();
     if(!n) return;
-    map.set(n, {name:n, amt:+i.amt||0});
+    map.set(n, {name:n, amt:((map.get(n)||{}).amt||0)+(+i.amt||0)});
   });
   const mergedFromBank=[];
   bank.forEach(b=>{
@@ -7951,7 +7955,8 @@ function mergeSgaSavedWithBank(savedList, ym){
     map.set(b.name, {name:b.name, amt:b.amt, fromBank:true});
     mergedFromBank.push(b.name);
   });
-  const list=[...map.values()].filter(i=>i.amt).sort((a,b)=>a.name.localeCompare(b.name,'ko'));
+  // 새로 추가한 항목은 금액을 넣기 전(0원)에도 보여야 한다
+  const list=[...map.values()].sort((a,b)=>a.name.localeCompare(b.name,'ko'));
   return {list, source:mergedFromBank.length?'mixed':'saved', mergedFromBank};
 }
 /** 급여대장·이자지급대장으로 나눈 금액이 손익계산서에 저장된 금액과 다른 달 (다시 반영 필요).
@@ -8218,7 +8223,8 @@ async function renderPL(){
       // 표시 목록은 이름순·병합본이라 인덱스가 sgaData와 다름 → 이름 기준으로 수정/삭제
       const canEditSaved=!!pm && (sgaSource==='saved' || sgaSource==='mixed');
       sgaBody.innerHTML=sgaList.map(it=>{
-        const nameJs=JSON.stringify(String(it.name||''));
+        // 큰따옴표로 감싼 onchange 안에 들어가므로 따옴표를 바꿔 넣는다 (안 바꾸면 저장·삭제가 동작하지 않는다)
+        const nameJs=escHtml(JSON.stringify(String(it.name||''))), keyJs=escHtml(JSON.stringify(sgaKey));
         if(!canEditSaved || it.fromBank){
           return `<tr>
             <td style="font-weight:600">${escHtml(it.name)}${it.fromBank?' <span style="font-size:11px;color:#c2410c;font-weight:400">지출분류</span>':''}</td>
@@ -8230,9 +8236,9 @@ async function renderPL(){
           <td style="font-weight:600">${escHtml(it.name)}</td>
           <td class="r">
             <input type="number" value="${+it.amt||0}" style="width:130px;text-align:right;border:1px solid #ddd;border-radius:4px;padding:4px 8px;font-size:13px"
-              onchange="saveSgaAmt(${JSON.stringify(sgaKey)},${nameJs},this.value)">
+              onchange="saveSgaAmt(${keyJs},${nameJs},this.value)">
           </td>
-          <td style="text-align:center"><button class="del-btn" title="삭제" onclick="delSgaItem(${JSON.stringify(sgaKey)},${nameJs})">×</button></td>
+          <td style="text-align:center"><button class="del-btn" title="삭제" onclick="delSgaItem(${keyJs},${nameJs})">×</button></td>
         </tr>`;
       }).join('');
     }
@@ -8252,7 +8258,7 @@ async function renderPL(){
   }
 
   _plCache={pm,sales,salesRaw,salesAdj,purchases,purchasesRaw,purchaseAdj,beginInv,endInv,cogs,gross,
-    totalSga,sgaList,opIncome,otherInc,otherExp,otherList,preIncome};
+    totalSga,sgaList:sgaList.filter(i=>i.amt),opIncome,otherInc,otherExp,otherList,preIncome};
 }
 let _plCache=null;
 
@@ -8285,10 +8291,13 @@ function addSgaItem(){
   const pm=document.getElementById('pl-month').value;
   const key=pm||'all';
   if(!pm){ alert('월을 선택한 뒤 항목을 추가해주세요'); return; }
-  const name=prompt('계정 과목명을 입력하세요');
+  const name=String(prompt('계정 과목명을 입력하세요')||'').trim();
   if(!name)return;
   if(!sgaData[key])sgaData[key]=[];
-  sgaData[key].push({name,amt:0});
+  if(findSgaIndexByName(key,name)>=0){ alert(`「${name}」은(는) 이미 있어요. 표에서 금액을 고쳐주세요.`); return; }
+  // 지출분류에서 온 계정이면 그 금액에서 시작한다
+  const shown=plFigures(pm,false).sgaList.find(i=>i.name===name);
+  sgaData[key].push({name,amt:shown?+shown.amt||0:0});
   markAnnualPlMonth(key);
   persistSga();renderPL();
 }
