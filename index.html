@@ -7676,9 +7676,9 @@ function renderAdvancePayments(){
           return `<tr>
             <td><input value="${escHtml(s.company||'')}" title="업체명을 고치면 마감 차감도 다시 계산해요" style="width:100%;min-width:110px;font-size:12px;font-weight:600;border:1px solid #eee;padding:3px;border-radius:4px"
               onchange="saveSplitField('${s.id}','company',this.value)"></td>
-            <td><input inputmode="numeric" value="${isNeg?'-':'+'}${fmt(Math.abs(+s.amount||0))}" title="양수(+)는 선수금, 음수(−)는 선급금이에요${s.is_vat_included?' · VAT 포함 금액':' · 공급가액(VAT 별도)'}"
+            <td><input inputmode="numeric" value="${isNeg?'-':'+'}${fmt(Math.abs(+s.amount||0))}" title="양수(+)는 선수금, 음수(−)는 선급금이에요"
               style="width:100%;min-width:120px;text-align:right;font-size:12px;font-weight:700;color:${color};border:1px solid #eee;padding:3px;border-radius:4px"
-              onchange="saveSplitField('${s.id}','amount',this.value)">${s.is_vat_included?'':'<div style="font-size:10px;color:#b45309;text-align:right;margin-top:2px">VAT 별도로 저장됨</div>'}</td>
+              onchange="saveSplitField('${s.id}','amount',this.value)"></td>
             <td><input type="date" value="${s.due_date||''}" style="width:100%;font-size:11px;border:1px solid #eee;padding:3px;border-radius:4px"
               onchange="saveSplitField('${s.id}','due_date',this.value)"></td>
             <td><input type="month" data-split-id="${s.id}" data-field="tax_date" value="${taxMonth}" style="width:100%;min-width:118px;font-size:11px;border:1px solid #eee;padding:3px;border-radius:4px"
@@ -7816,10 +7816,15 @@ async function saveSplitField(id, field, value){
     next=String(value||'').trim()||null;
   }
   s[field]=next;
-  const {error}=await sb.from('split_payments').update({[field]:s[field]}).eq('id',id);
+  const patch={[field]:next};
+  // 금액은 늘 통장에 오간 돈(부가세 포함)으로 적는다
+  const prevVat=s.is_vat_included;
+  if(field==='amount'){ s.is_vat_included=true; patch.is_vat_included=true; }
+  const {error}=await sb.from('split_payments').update(patch).eq('id',id);
   if(error){
     console.error(error);
     s[field]=prev;
+    s.is_vat_included=prevVat;
     if(field==='order_no' && isMissingOrderNoColumn(error)){
       alert(`적용 발주를 저장할 칸이 아직 데이터베이스에 없어요.\nSupabase SQL Editor에서 ${SPLIT_ORDER_NO_MIGRATION} 을 먼저 실행해 주세요.`);
     } else alert('저장하지 못했어요. 다시 입력해주세요.');
