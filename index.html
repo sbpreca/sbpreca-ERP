@@ -7409,6 +7409,19 @@ async function delCardVat(mo){
   renderHometax();
 }
 
+/** 그달 매출세액·매입세액 (마감내역 '전체' 탭과 같은 기준: 납품완료 + 세금계산서 발행월이 다른 금액) */
+function closingVatOf(mo){
+  const adj=vatAdjustments.filter(a=>a.year_month===mo).concat(linkedAdvanceRows(mo));
+  let sell=adj.filter(a=>a.type==='sell' && !isZeroRatedSeller(a.company)).reduce((s,a)=>s+(+a.amount||0),0);
+  let buy=adj.filter(a=>a.type==='buy').reduce((s,a)=>s+(+a.amount||0),0);
+  orders.flatMap(o=>o.items).forEach(i=>{
+    if(!isDeliveredItem(i) || i.closing_sell_exclude) return;
+    if(i.buyer && i.ship && ym(i.ship)===mo) buy+=+i.bamt||0;
+    if(i.seller && sellMonthOf(i)===mo && !isZeroRatedSeller(sellerCompany(i.seller))) sell+=+i.samt||0;
+  });
+  const overhead=outsidePurchaseInvoices(mo).filter(x=>x.included).reduce((s,x)=>s+x.vat,0);
+  return {sell:Math.round(sell*0.1), buy:Math.round(buy*0.1)+overhead};
+}
 function getCardVat(mo){ return +(closingState[`ht_card_${mo}`]||0); }
 
 async function loadTaxInvoices(){
@@ -7634,27 +7647,41 @@ async function renderHometax(){
       : '<tr><td colspan="3" style="text-align:center;color:#bbb;padding:1rem">입력된 법인카드 매입세액 없음</td></tr>';
 
   // 부가세는 분기마다 내므로 3개월씩 따로 합산한다 (누계 아님). 여러 해가 있으면 연도를 붙인다
-  const qYears=[...new Set(taxInvoices.map(t=>String(t.year_month||'').slice(0,4)).filter(y=>/^\d{4}$/.test(y)))].sort();
+  // 홈택스 자료를 아직 올리지 않은 달(마지막으로 올린 달 다음 ~ 이번 달)은 마감 기준 예상액을 함께 보여 준다
+  const lastUp=type=>taxInvoices.filter(t=>t.type===type).map(t=>t.year_month||'').sort().pop()||'';
+  const lastSell=lastUp('sell'), lastBuy=lastUp('buy');
+  const now=new Date(), nowMo=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
+  const estimateOf=mo=>{
+    if(!lastSell || !lastBuy || mo>nowMo || (mo<=lastSell && mo<=lastBuy)) return null;
+    const v=closingVatOf(mo);
+    const sell=mo>lastSell?v.sell:0, buy=mo>lastBuy?v.buy:0;
+    return sell || buy ? {mo, sell, buy} : null;
+  };
+  const qYears=[...new Set([...taxInvoices.map(t=>String(t.year_month||'').slice(0,4)), ...(estimateOf(nowMo)?[nowMo.slice(0,4)]:[])].filter(y=>/^\d{4}$/.test(y)))].sort();
   const quarters=qYears.flatMap(y=>[1,2,3,4].map(q=>[
     (qYears.length>1?y+'년 ':'')+q+'분기',
     [1,2,3].map(n=>y+'-'+String((q-1)*3+n).padStart(2,'0'))
   ]));
-  const qRows = quarters.map(([label, mos])=>{
-    const qSellVat = taxInvoices.filter(t=>t.type==='sell'&&mos.includes(t.year_month))
-      .reduce((s,t)=>s+(+t.vat_amt||0),0);
-    const qBuyVat = taxInvoices.filter(t=>t.type==='buy'&&mos.includes(t.year_month))
-      .reduce((s,t)=>s+(+t.vat_amt||0),0);
-    const qCard = mos.reduce((s,mo)=>s+getCardVat(mo),0);
-    const qNet = qSellVat - qBuyVat - qCard;
-    const hasData = taxInvoices.some(t=>mos.includes(t.year_month));
-    if(!hasData) return '';
-    return `<tr>
+  const qRow=(label, sell, buy, card, style)=>{
+    const net=sell-buy-card;
+    return `<tr style="${style||''}">
       <td style="font-weight:600">${label}</td>
-      <td class="r">${fmtW(qSellVat)}</td>
-      <td class="r">${fmtW(qBuyVat)}</td>
-      <td class="r" style="color:#166534">${qCard>0?'-'+fmtW(qCard):'-'}</td>
-      <td class="r" style="font-weight:700;color:${qNet>=0?'#dc2626':'#166534'}">${qNet<0?'-':''}${fmtW(Math.abs(qNet))}</td>
+      <td class="r">${fmtW(sell)}</td>
+      <td class="r">${fmtW(buy)}</td>
+      <td class="r" style="color:#166534">${card>0?'-'+fmtW(card):'-'}</td>
+      <td class="r" style="font-weight:700;color:${net>=0?'#dc2626':'#166534'}">${net<0?'-':''}${fmtW(Math.abs(net))}</td>
     </tr>`;
+  };
+  const qRows = quarters.map(([label, mos])=>{
+    const vatSum=type=>taxInvoices.filter(t=>t.type===type&&mos.includes(t.year_month)).reduce((s,t)=>s+(+t.vat_amt||0),0);
+    const qSellVat=vatSum('sell'), qBuyVat=vatSum('buy');
+    const qCard = mos.reduce((s,mo)=>s+getCardVat(mo),0);
+    const est=mos.map(estimateOf).filter(Boolean);
+    if(!est.length && !taxInvoices.some(t=>mos.includes(t.year_month))) return '';
+    const estSum=k=>est.reduce((s,e)=>s+e[k],0);
+    return qRow(label, qSellVat, qBuyVat, qCard)
+      + est.map(e=>qRow(`<span style="font-weight:400;color:#92400e">└ ${+e.mo.slice(5,7)}월 예상 (마감 기준)</span>`, e.sell, e.buy, 0, 'background:#fffbeb')).join('')
+      + (est.length ? qRow(`${label} 예상 합계`, qSellVat+estSum('sell'), qBuyVat+estSum('buy'), qCard, 'background:#fef3c7') : '');
   }).join('');
 
   document.getElementById('ht-quarter-body').innerHTML = qRows ||
