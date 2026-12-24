@@ -10429,7 +10429,9 @@ function _doPrintClosingByCompany(cm, selected){
     const rate=type==='sell'?sellVatRate(name):0.1;
     const vat=Math.round(supply*rate);
     const adv=closingAdvanceDeduct(name, type, cm);
-    const net=supply+vat-adv;
+    // 차감액은 VAT 포함 금액이라 공급가액·부가세로 나눠 보여 준다 (영세율 매출처는 부가세 0)
+    const advSupply=Math.round(adv/(1+rate));
+    const advVat=adv-advSupply;
     const label=type==='buy'?'매입처':'매출처';
     const amtLabel=type==='buy'?'결제예정액':'청구예정액';
     const advLabel=type==='buy'?'선급금 차감':'선수금 차감';
@@ -10492,8 +10494,8 @@ function _doPrintClosingByCompany(cm, selected){
             <td class="l" colspan="5" style="font-weight:700">${escHtml(name)} 합계</td>
             <td>${fmt(supply)}</td><td>${fmt(vat)}</td><td>${fmt(supply+vat)}</td>
           </tr>
-          ${adv?`<tr><td class="l" colspan="7">${advLabel}</td><td>-${fmt(adv)}</td></tr>
-          <tr class="grp-sub"><td class="l" colspan="7">${amtLabel}</td><td>${fmt(net)}</td></tr>`:''}
+          ${adv?`<tr><td class="l" colspan="5">${advLabel}</td><td>-${fmt(advSupply)}</td><td>${advVat?'-'+fmt(advVat):'0'}</td><td>-${fmt(adv)}</td></tr>
+          <tr class="grp-sub"><td class="l" colspan="5">${amtLabel}</td><td>${fmt(supply-advSupply)}</td><td>${fmt(vat-advVat)}</td><td>${fmt(supply+vat-adv)}</td></tr>`:''}
         </tbody>
       </table>
       ${itemSummary}
