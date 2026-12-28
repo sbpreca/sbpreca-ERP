@@ -817,7 +817,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
         <label class="btn btn-save" style="cursor:pointer">홈택스 파일 올리기
           <input type="file" accept=".xls,.xlsx" multiple style="display:none" onchange="handleCardVatFiles(event)">
         </label>
-        <span style="font-size:12px;color:#888">※ 「사업용신용카드 매입세액 공제금액」을 한 달씩 받아 여러 개를 한꺼번에 올려도 돼요. 파일 이름의 기간으로 월을 정하니 이름은 바꾸지 마세요</span>
+        <span style="font-size:12px;color:#888">※ 「사업용신용카드 매입세액 공제금액」을 분기별(또는 한 달씩)로 받아 여러 개를 한꺼번에 올려도 돼요. 파일 이름으로 기간을 정하니 이름은 바꾸지 마세요</span>
       </div>
       <div style="padding:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
         <select id="ht-card-month" style="padding:6px 10px;border:1px solid #ddd;border-radius:6px;font-size:13px">
@@ -833,7 +833,7 @@ tr.cat-head .cat-count{font-weight:400;color:#888;margin-left:6px}
         <span style="font-size:12px;color:#888">※ 매월 15일 공제 신청 후 입력</span>
       </div>
       <table class="data-tbl" style="margin-top:8px">
-        <thead><tr><th>월</th><th class="r">법인카드 매입세액</th><th style="width:50px"></th></tr></thead>
+        <thead><tr><th>기간</th><th class="r">법인카드 매입세액</th><th style="width:50px"></th></tr></thead>
         <tbody id="ht-card-body"></tbody>
       </table>
     </div>
@@ -7400,10 +7400,9 @@ async function saveCardVat(){
   const mo = document.getElementById('ht-card-month').value;
   const amt = +document.getElementById('ht-card-amt').value||0;
   if(!mo){ alert('월을 선택해주세요'); return; }
-  const key = `ht_card_${mo}`;
-  closingState[key] = String(amt);
-  await sb.from('closing_state').upsert({key, value:String(amt)},{onConflict:'key'});
-  showSyncStatus('저장됨');
+  const over = cardVatOverlaps([mo]);
+  if(over.length && !confirm(`${mo}은 이미 입력한 기간에 들어 있어요. 두 번 더해지지 않게 아래 금액을 지우고 저장할까요?\n\n${cardVatOverText(over)}`)) return;
+  if(!await storeCardVat([{period:mo, vat:amt}], over)) return;
   document.getElementById('ht-card-amt').value='';
   renderHometax();
 }
@@ -7428,13 +7427,51 @@ function closingVatOf(mo){
   const overhead=outsidePurchaseInvoices(mo).filter(x=>x.included).reduce((s,x)=>s+x.vat,0);
   return {sell:Math.round(sell*0.1), buy:Math.round(buy*0.1)+overhead};
 }
-/** 홈택스 '사업용신용카드 매입세액 공제금액' 파일 하나 → {month, from, stamp, count, vat}
- *  거래일 열이 없어 월은 파일 이름의 조회 기간으로 정한다. 여러 달을 한 번에 조회한 파일은 나눌 수 없어 받지 않는다 */
+/** 법인카드 매입세액은 closing_state의 ht_card_기간 에 둔다.
+ *  기간은 한 달('2026-01') 또는 한 분기 안의 여러 달('2026-01~2026-03') */
+function cardVatEntries(){
+  return Object.entries(closingState)
+    .filter(([k])=>k.startsWith('ht_card_'))
+    .map(([k,v])=>({period:k.replace('ht_card_',''), amt:+v||0}))
+    .sort((a,b)=>a.period.localeCompare(b.period));
+}
+const cardVatSpan=period=>{ const [a,b]=String(period).split('~'); return [a, b||a]; };
+const cardVatOverText=list=>list.map(e=>`${e.period}: ${fmtW(e.amt)}`).join('\n');
+/** 새로 넣을 기간과 일부라도 겹치는 기존 입력 (같은 기간은 덮어쓰므로 제외) */
+function cardVatOverlaps(periods){
+  return cardVatEntries().filter(e=>e.amt && !periods.includes(e.period) && periods.some(p=>{
+    const [a,b]=cardVatSpan(p), [c,d]=cardVatSpan(e.period);
+    return a<=d && c<=b;
+  }));
+}
+/** 기간별 금액을 저장하고 겹치는 기존 입력은 지운다 */
+async function storeCardVat(list, over){
+  const rows=list.map(x=>({key:`ht_card_${x.period}`, value:String(x.vat)}));
+  const {error}=await sb.from('closing_state').upsert(rows,{onConflict:'key'});
+  if(error){ console.error(error); alert('저장하지 못했어요. 다시 시도해주세요.'); return false; }
+  rows.forEach(x=>{ closingState[x.key]=x.value; });
+  if(over.length){
+    const keys=over.map(e=>`ht_card_${e.period}`);
+    const {error:delErr}=await sb.from('closing_state').delete().in('key', keys);
+    if(delErr){
+      console.error(delErr);
+      alert('새 금액은 저장했지만 겹치는 기존 금액을 지우지 못했어요. 목록에서 ×로 지워주세요.\n\n'+cardVatOverText(over));
+      renderHometax();
+      return false;
+    }
+    keys.forEach(k=>{ delete closingState[k]; });
+  }
+  showSyncStatus('저장됨');
+  return true;
+}
+/** 홈택스 '사업용신용카드 매입세액 공제금액' 파일 하나 → {period, from, stamp, count, vat}
+ *  거래일 열이 없어 기간은 파일 이름의 조회 기간으로 정한다. 부가세는 분기로 계산하므로 분기를 넘는 파일은 나눌 수 없어 받지 않는다 */
 function parseCardVatFile(name, rows){
   const period=String(name).match(/(\d{4})(\d{2})\d{2}\D(\d{4})(\d{2})\d{2}/);
   if(!period) throw new Error('파일 이름에서 조회 기간을 찾지 못했어요. 홈택스에서 받은 이름 그대로 올려주세요.');
-  const month=period[1]+'-'+period[2];
-  if(month!==period[3]+'-'+period[4]) throw new Error('여러 달이 한 파일에 들어 있어요. 이 파일에는 거래일이 없어 월별로 나눌 수 없으니 한 달씩 받아주세요.');
+  const start=period[1]+'-'+period[2], end=period[3]+'-'+period[4];
+  const quarterOf=mo=>mo.slice(0,5)+Math.ceil(+mo.slice(5,7)/3);
+  if(start>end || quarterOf(start)!==quarterOf(end)) throw new Error('한 분기를 넘는 기간이 들어 있어요. 이 파일에는 거래일이 없어 분기로 나눌 수 없으니 분기별로 받아주세요. (1~3월, 4~6월, 7~9월, 10~12월)');
   const norm=c=>String(c==null?'':c).replace(/\s/g,'');
   const h=rows.findIndex(r=>{ const c=(r||[]).map(norm); return c.includes('세액') && c.includes('공급가액') && c.includes('가맹점명'); });
   if(h<0) throw new Error('사업용신용카드 매입세액 공제금액 양식이 아니에요.');
@@ -7448,18 +7485,18 @@ function parseCardVatFile(name, rows){
   });
   const range=String(name).match(/\[(\d+)\D(\d+)\]/);
   const stamp=String(name).match(/\d{14}/);
-  return {month, from:range?+range[1]:1, stamp:stamp?stamp[0]:'', count, vat};
+  return {period:start===end?start:start+'~'+end, from:range?+range[1]:1, stamp:stamp?stamp[0]:'', count, vat};
 }
-/** 같은 달 파일이 여럿이면 [1~100], [101~150]처럼 이어지는 쪽은 더하고, 같은 쪽을 두 번 받은 것은 나중 것만 쓴다 */
+/** 같은 기간 파일이 여럿이면 [1~100], [101~150]처럼 이어지는 쪽은 더하고, 같은 쪽을 두 번 받은 것은 나중 것만 쓴다 */
 function sumCardVatFiles(list){
-  const byMonth={};
+  const byPeriod={};
   list.forEach(x=>{
-    const pages=byMonth[x.month]||(byMonth[x.month]={});
+    const pages=byPeriod[x.period]||(byPeriod[x.period]={});
     if(!pages[x.from] || x.stamp>=pages[x.from].stamp) pages[x.from]=x;
   });
-  return Object.keys(byMonth).sort().map(month=>{
-    const pages=Object.values(byMonth[month]);
-    return {month, count:pages.reduce((t,x)=>t+x.count,0), vat:pages.reduce((t,x)=>t+x.vat,0)};
+  return Object.keys(byPeriod).sort().map(period=>{
+    const pages=Object.values(byPeriod[period]);
+    return {period, count:pages.reduce((t,x)=>t+x.count,0), vat:pages.reduce((t,x)=>t+x.vat,0)};
   });
 }
 async function handleCardVatFiles(e){
@@ -7476,21 +7513,23 @@ async function handleCardVatFiles(e){
   }
   e.target.value='';
   if(failed.length) alert('읽지 못한 파일이 있어요.\n\n'+failed.join('\n\n'));
-  const months=sumCardVatFiles(parsed);
-  if(!months.length) return;
-  const lines=months.map(m=>{
-    const old=getCardVat(m.month);
-    return `${m.month}: ${fmtW(m.vat)} (${m.count}줄)`+(old && old!==m.vat?` ← 지금 ${fmtW(old)}`:'');
+  const list=sumCardVatFiles(parsed);
+  if(!list.length) return;
+  const clash=list.find((x,i)=>list.some((y,j)=>j>i && cardVatSpan(x.period)[0]<=cardVatSpan(y.period)[1] && cardVatSpan(y.period)[0]<=cardVatSpan(x.period)[1]));
+  if(clash){ alert(`고른 파일끼리 기간이 겹쳐요 (${clash.period}). 같은 기간이 두 번 더해지지 않게 하나만 골라주세요.`); return; }
+  const over=cardVatOverlaps(list.map(x=>x.period));
+  const lines=list.map(x=>{
+    const old=getCardVat(x.period);
+    return `${x.period}: ${fmtW(x.vat)} (${x.count}줄)`+(old && old!==x.vat?` ← 지금 ${fmtW(old)}`:'');
   });
-  if(!confirm(`법인카드 매입세액을 저장할까요?\n\n${lines.join('\n')}\n합계: ${fmtW(months.reduce((t,m)=>t+m.vat,0))}\n\n이미 입력한 달은 새 금액으로 바뀌어요.`)) return;
-  const rows=months.map(m=>({key:`ht_card_${m.month}`, value:String(m.vat)}));
-  const {error}=await sb.from('closing_state').upsert(rows,{onConflict:'key'});
-  if(error){ console.error(error); alert('저장하지 못했어요. 다시 시도해주세요.'); return; }
-  rows.forEach(x=>{ closingState[x.key]=x.value; });
-  showSyncStatus('저장됨');
-  renderHometax();
+  if(!confirm(`법인카드 매입세액을 저장할까요?\n\n${lines.join('\n')}\n합계: ${fmtW(list.reduce((t,x)=>t+x.vat,0))}`
+    +`\n\n같은 기간은 새 금액으로 바뀌어요.`
+    +(over.length?`\n\n⚠ 기간이 겹치는 기존 금액은 지워요:\n${cardVatOverText(over)}`:''))) return;
+  if(await storeCardVat(list, over)) renderHometax();
 }
-function getCardVat(mo){ return +(closingState[`ht_card_${mo}`]||0); }
+function getCardVat(period){ return +(closingState[`ht_card_${period}`]||0); }
+/** 이 달들(한 분기)에 들어가는 법인카드 매입세액 합계 */
+function sumCardVat(mos){ return cardVatEntries().filter(e=>mos.includes(cardVatSpan(e.period)[0])).reduce((s,e)=>s+e.amt,0); }
 
 async function loadTaxInvoices(){
   const {data,error} = await sb.from('tax_invoices').select('*').order('issue_date');
@@ -7702,15 +7741,12 @@ async function renderHometax(){
   document.getElementById('ht-buy-summary').textContent = `${buys.length}건 · ${buys.filter(t=>!invoiceStatus(t.company,'buy').ok).length?('확인 '+buys.filter(t=>!invoiceStatus(t.company,'buy').ok).length):'상태 일치'}`;
 
   // 법인카드 목록 렌더링
-  const cardEntries = Object.entries(closingState)
-    .filter(([k])=>k.startsWith('ht_card_'))
-    .map(([k,v])=>({mo:k.replace('ht_card_',''),amt:+v||0}))
-    .filter(e=>e.amt>0).sort((a,b)=>a.mo.localeCompare(b.mo));
+  const cardEntries = cardVatEntries().filter(e=>e.amt>0);
   if(document.getElementById('ht-card-body'))
     document.getElementById('ht-card-body').innerHTML = cardEntries.length
       ? cardEntries.map(e=>`<tr>
-          <td>${e.mo}</td><td class="r">${fmtW(e.amt)}</td>
-          <td style="text-align:center"><button class="del-btn" onclick="delCardVat('${e.mo}')">×</button></td>
+          <td>${e.period}</td><td class="r">${fmtW(e.amt)}</td>
+          <td style="text-align:center"><button class="del-btn" onclick="delCardVat('${e.period}')">×</button></td>
         </tr>`).join('')
       : '<tr><td colspan="3" style="text-align:center;color:#bbb;padding:1rem">입력된 법인카드 매입세액 없음</td></tr>';
 
@@ -7743,7 +7779,7 @@ async function renderHometax(){
   const qRows = quarters.map(([label, mos])=>{
     const vatSum=type=>taxInvoices.filter(t=>t.type===type&&mos.includes(t.year_month)).reduce((s,t)=>s+(+t.vat_amt||0),0);
     const qSellVat=vatSum('sell'), qBuyVat=vatSum('buy');
-    const qCard = mos.reduce((s,mo)=>s+getCardVat(mo),0);
+    const qCard = sumCardVat(mos);
     const est=mos.map(estimateOf).filter(Boolean);
     if(!est.length && !taxInvoices.some(t=>mos.includes(t.year_month))) return '';
     const estSum=k=>est.reduce((s,e)=>s+e[k],0);
