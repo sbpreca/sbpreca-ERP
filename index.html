@@ -121,6 +121,14 @@ input[readonly]{background:#f5f5f5;color:#999}
 #cf-balance .data-tbl th:nth-child(5),#cf-balance .data-tbl td:nth-child(5){width:140px;text-align:right;font-variant-numeric:tabular-nums}
 #cf-balance .data-tbl th:nth-child(6),#cf-balance .data-tbl td:nth-child(6){width:auto;white-space:normal;word-break:keep-all}
 .r{text-align:right}.c{text-align:center}
+/* 표 기본 왼쪽 정렬보다 우선: 숫자 칸(.r)은 1의 자리부터 맞춘다 */
+:is(.data-tbl,.deliver-tbl,.items-table) :is(th,td).r{text-align:right;font-variant-numeric:tabular-nums}
+:is(.data-tbl,.deliver-tbl,.items-table) :is(th,td).c{text-align:center}
+/* 글자 크기가 섞이면 '원' 너비가 달라 자리가 어긋나므로 숫자 크기를 같게 */
+:is(#cl-buy-body,#cl-sell-body,#pl-body) td.r,#pl-body td.r input{font-size:13px!important}
+/* 입력칸에는 '원'이 없어 그만큼 비워 위아래 숫자와 자리를 맞춘다 */
+:is(#pl-body,#sga-body) td.r input{padding-right:calc(.87em - 1px)!important;font-variant-numeric:tabular-nums;appearance:textfield;-moz-appearance:textfield}
+:is(#pl-body,#sga-body) td.r input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .profit-val{color:#1d4ed8;font-weight:700}
 .badge{display:inline-block;font-size:10px;padding:2px 8px;border-radius:3px;font-weight:600}
 .badge-pend{background:#fef9c3;color:#854d0e}
